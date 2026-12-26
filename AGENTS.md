@@ -28,6 +28,7 @@ env -u ALLOWED_USER_IDS neon deploy --env .env.local
 ## Known limits
 
 - Sign-in only persists in Chrome / Edge: the auth cookie is on Neon's domain, which Brave and Safari block as third-party. Hosting on Vercel with a same-origin auth proxy would fix that.
-- Web MIDI and Web Serial (trigger box) need Chrome / Edge.
-- Trigger box (`src/trigger/`, UI in `src/ui/triggerPanel.ts`): the piezo Nano from `hardware/` over Web Serial, input kind `trigger` with its own latency calibration. The app plays the metronome and the box's click stays off. `clock.ts` maps the box's hit times to `performance.now()`: it needs about 6 s of level lines to learn the clock rate and uses arrival times until then. The app reconnects on load, and only one program can hold the port: disconnect in the app before uploading firmware or using the trainer.
+- Web MIDI and the trigger box need Chrome / Edge; on Android, Chrome over https.
+- Trigger box (`src/trigger/`, UI in `src/ui/triggerPanel.ts`): the piezo Nano from `hardware/` over USB, input kind `trigger` with its own latency calibration. The app plays the metronome and the box's click stays off. `clock.ts` maps the box's hit times to `performance.now()`: it needs about 6 s of level lines to learn the clock rate and uses arrival times until then. The app reconnects on load, and only one program can hold the port: disconnect in the app before uploading firmware or using the trainer.
 - `public/trainer.html` is the standalone hardware tester (the box's own click and clock). Keep it; it speaks the same protocol as `src/trigger/protocol.ts`, so change both together with the firmware.
+- Trigger box connection (`transport.ts`): Web Serial on computers. Android usually has no serial port for the box, so there `usb.ts` drives its chip over WebUSB (`usbChips.ts`: FTDI FT232R, which the Nano in use has, and CH340), with Web Serial as the fallback. `wakeLock.ts` keeps the screen on during sessions, plans and calibration.

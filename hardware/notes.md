@@ -1,6 +1,6 @@
 # Piezo drum trainer: hardware notes and status
 
-Last updated Dec 23, 2026. Software work is moving to Claude Code; the brief for it is `CLAUDE.md`. This doc is the hardware record.
+Last updated Dec 26, 2026. Software work is moving to Claude Code; the brief for it is `CLAUDE.md`. This doc is the hardware record.
 
 ## Goal
 A box that plays a metronome click and timestamps piezo hits against it, usable **away from a computer**. An Android phone is the display and controls. No buttons and no screen on the box.
@@ -14,13 +14,13 @@ A box that plays a metronome click and timestamps piezo hits against it, usable 
 | Piece | State |
 |---|---|
 | Nano + piezo hit detection (tuning sketch) | Working on the breadboard |
-| `drum_trainer.ino` (Nano) + `drum_trainer.html` | **Next up.** Passed simulated tests; never run on real hardware |
+| `drum_trainer.ino` (Nano) + `drum_trainer.html` | Sketch works on the real Nano and piezo, used with the Drum Practice app on an Android phone over USB |
 | ESP32 version | Not started; circuit designed but not built |
 | Enclosure | Later, once the ESP32 version works |
 
 ## Boards on hand
 - **Phase 2 target: ESP-WROOM-32 dev board.** 3.3 V, dual core, Wi-Fi + Bluetooth. Arduino IDE: "esp32 by Espressif", board "ESP32 Dev Module". Hold BOOT if an upload stalls at "Connecting...".
-- **Phase 1, in use now: Nano 3.0 clone.** ATmega328PB, 16 MHz, 5 V, USB-C, CH340. Arduino IDE: Arduino Nano, ATmega328P (Old Bootloader). 2 KB RAM, no wireless.
+- **Phase 1, in use now: Nano 3.0 clone.** ATmega328PB, 16 MHz, 5 V, USB-C, FTDI FT232R. Arduino IDE: Arduino Nano, ATmega328P (Old Bootloader). 2 KB RAM, no wireless.
 - The original plan named an Arduino Nano ESP32. That's a different board and isn't on hand.
 
 ## ESP32 circuit (phase 2, not built yet)
@@ -47,8 +47,10 @@ GPIO25 -- 100 to 220 ohm -- click piezo -- GND
 - GPIO34 is on ADC1, which works with Wi-Fi on. ADC2 pins don't.
 
 ## Nano circuit (phase 1, in use)
-- Trigger: same piezo, 1M and 100k, into A0, with no clamps. Light taps only.
-- Click: D2 through 100 to 220 ohm.
+- Trigger: same piezo, 1M and 100k, into A1, with no clamps. Light taps only.
+- Click: D2 through 100 to 220 ohm. Not used with the Drum Practice app, which plays the metronome itself.
+- A USB-C to USB-C cable from the phone powers it and carries data.
+- Uploads from the Mac failed with sync errors on Dec 26 (bytes lost at the bootloader's 57600 baud); the sketch's own 115200 link was clean. Try another cable or port first.
 
 ## Piezo and pad
 - Brass ring / black wire = GND. Silver center / red wire = signal.

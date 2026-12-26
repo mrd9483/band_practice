@@ -52,6 +52,7 @@ import { PlanRunner } from './ui/planRunner';
 import { TriggerPanel } from './ui/triggerPanel';
 import { PlanStore } from './planStore';
 import type { SetupSnapshot } from './plans';
+import { keepAwake } from './wakeLock';
 
 // ---------- Controls ----------
 
@@ -709,6 +710,7 @@ function updateControls(): void {
   goPlayButton.disabled = runner.active;
   calibration.setBlocked(active);
   tapButton.classList.toggle('armed', session !== null);
+  keepAwake(locked || calibration.running);
 }
 
 /**

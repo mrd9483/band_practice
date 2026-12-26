@@ -1,6 +1,7 @@
 import type { HitHandler } from '../input';
 import { LEVEL_MS, MAX_READING, suggestThreshold, type TriggerSettings } from '../trigger/protocol';
 import { TriggerHitSource, type TriggerStatus } from '../trigger/source';
+import { isAndroid } from '../trigger/transport';
 import { el } from './dom';
 
 interface SliderSpec {
@@ -105,13 +106,19 @@ export class TriggerPanel {
       el('div', { class: 'row' }, this.button),
       this.message,
       this.controls,
-      el(
-        'p',
-        { class: 'trigger-note' },
-        'To test the box on its own, disconnect it here and use the ',
-        el('a', { href: `${import.meta.env.BASE_URL}trainer.html`, target: '_blank', rel: 'noopener' }, 'standalone trainer'),
-        '.',
-      ),
+      isAndroid()
+        ? el(
+            'p',
+            { class: 'trigger-note' },
+            'Box not listed? Some boxes don’t start on a USB-C to USB-C cable. Use a USB OTG adapter with a USB-A cable.',
+          )
+        : el(
+            'p',
+            { class: 'trigger-note' },
+            'To test the box on its own, disconnect it here and use the ',
+            el('a', { href: `${import.meta.env.BASE_URL}trainer.html`, target: '_blank', rel: 'noopener' }, 'standalone trainer'),
+            '.',
+          ),
     );
 
     this.button.addEventListener('click', () => void this.toggle());
@@ -174,7 +181,7 @@ export class TriggerPanel {
     this.message.classList.toggle('warn', status.kind === 'error' || status.kind === 'unsupported');
     this.message.textContent = {
       off: '',
-      unsupported: 'This browser can’t reach the trigger box. Use Chrome or Edge on a computer.',
+      unsupported: 'This browser can’t reach the trigger box. Use Chrome on Android, or Chrome or Edge on a computer.',
       connecting: 'Waiting for the trigger box…',
       error: status.kind === 'error' ? status.message : '',
       on:

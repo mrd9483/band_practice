@@ -1,7 +1,7 @@
 // Piezo drum trainer for the classic Arduino Nano (ATmega328P / 328PB)
 // Works with drum_trainer.html. 115200 baud, commands end with a new line.
 //
-// Trigger piezo -> A0, click piezo -> D2 (through 100-220 ohm).
+// Trigger piezo -> A1, click piezo -> D2 (through 100-220 ohm).
 //
 // Commands (number follows the letter, e.g. t100):
 //   t threshold   s scan ms      l lockout ms   f fade ms     r fade percent

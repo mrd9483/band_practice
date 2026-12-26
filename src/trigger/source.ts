@@ -1,7 +1,8 @@
 import type { HitHandler } from '../input';
 import { BoardClock } from './clock';
-import { BAUD, openSerialLink, webSerial, type SerialPortLike, type TriggerLink } from './link';
+import { BAUD, type TriggerLink, type TriggerPort } from './link';
 import { parseTriggerLine, triggerVelocity, type TriggerSettings } from './protocol';
+import { triggerTransport } from './transport';
 
 export type TriggerStatus =
   | { kind: 'off' }
@@ -34,6 +35,8 @@ export class TriggerHitSource {
   private settings: TriggerSettings | null = null;
   private clock = new BoardClock();
   private timers: number[] = [];
+  /** Last line received before the settings, to tell a silent box from one with another sketch. */
+  private heard = '';
 
   constructor(
     private readonly onHit: HitHandler,
@@ -41,7 +44,7 @@ export class TriggerHitSource {
   ) {}
 
   static get supported(): boolean {
-    return webSerial() !== null;
+    return triggerTransport() !== null;
   }
 
   get active(): boolean {
@@ -50,24 +53,27 @@ export class TriggerHitSource {
 
   /** Asks which port to use, then connects; call inside a click. False if no port was picked. */
   async choose(): Promise<boolean> {
-    const serial = webSerial();
-    if (!serial) {
+    const transport = triggerTransport();
+    if (!transport) {
       this.events.onStatus({ kind: 'unsupported' });
       return false;
     }
-    let port: SerialPortLike;
+    let port: TriggerPort;
     try {
-      port = await serial.requestPort();
-    } catch {
-      return false; // The picker was closed.
+      port = await transport.request();
+    } catch (err) {
+      const closed = err instanceof DOMException && err.name === 'NotFoundError';
+      const message = closed ? `No box picked (looked by ${transport.label}).` : err instanceof Error ? err.message : String(err);
+      this.events.onStatus({ kind: 'error', message });
+      return false;
     }
     await this.connect(port);
     return true;
   }
 
-  /** Connects without asking when exactly one port was allowed before. */
+  /** Connects without asking when exactly one box was allowed before. */
   async reconnect(): Promise<void> {
-    const ports = (await webSerial()?.getPorts().catch(() => [])) ?? [];
+    const ports = (await triggerTransport()?.known().catch(() => [])) ?? [];
     if (ports.length === 1 && !this.active) await this.connect(ports[0]);
   }
 
@@ -97,15 +103,16 @@ export class TriggerHitSource {
     this.events.onStatus({ kind: 'error', message });
   }
 
-  private async connect(port: SerialPortLike): Promise<void> {
+  private async connect(port: TriggerPort): Promise<void> {
     await this.detach()?.close();
     const token = {};
     this.token = token;
     this.clock = new BoardClock();
+    this.heard = '';
     this.events.onStatus({ kind: 'connecting' });
     let link: TriggerLink;
     try {
-      link = await openSerialLink(port, {
+      link = await port.open({
         onLine: (line, at) => {
           if (this.token === token) this.handleLine(line, at);
         },
@@ -114,9 +121,7 @@ export class TriggerHitSource {
         },
       });
     } catch {
-      if (this.token === token) {
-        this.fail('Couldn’t open the port. Close the trainer page, Serial Monitor or anything else using it, then try again.');
-      }
+      if (this.token === token) this.fail(port.openHelp);
       return;
     }
     if (this.token !== token) {
@@ -127,13 +132,14 @@ export class TriggerHitSource {
     this.timers = [
       window.setTimeout(() => this.settings ?? this.send('p'), ASK_AFTER_MS),
       window.setTimeout(() => {
-        if (!this.settings) this.fail('No answer from the box. Upload drum_trainer.ino to it, then connect again.');
+        if (!this.settings) this.fail(`${this.heard ? `The box answered with something else: “${this.heard}”` : 'The box is connected but sent nothing'}. Upload drum_trainer.ino to it, then connect again.`);
       }, GIVE_UP_AFTER_MS),
     ];
   }
 
   private handleLine(line: string, at: number): void {
     const message = parseTriggerLine(line);
+    if (!this.settings && line.trim()) this.heard = line.trim().slice(0, 60);
     if (!message) return;
     if (message.type === 'settings') {
       const first = this.settings === null;
