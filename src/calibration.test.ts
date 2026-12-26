@@ -53,15 +53,16 @@ describe('describeOffset', () => {
 
 describe('stored preferences', () => {
   it('parses signed offsets, zeroing missing, malformed or out-of-range kinds', () => {
-    expect(parseOffsets(null)).toEqual({ keyboard: 0, midi: 0 });
-    expect(parseOffsets('not json')).toEqual({ keyboard: 0, midi: 0 });
-    expect(parseOffsets('{"keyboard":12,"midi":"x"}')).toEqual({ keyboard: 12, midi: 0 });
-    expect(parseOffsets('{"keyboard":-27,"midi":4}')).toEqual({ keyboard: -27, midi: 4 });
-    expect(parseOffsets('{"keyboard":9999,"midi":-151}')).toEqual({ keyboard: 0, midi: 0 });
+    expect(parseOffsets(null)).toEqual({ keyboard: 0, midi: 0, trigger: 0 });
+    expect(parseOffsets('not json')).toEqual({ keyboard: 0, midi: 0, trigger: 0 });
+    expect(parseOffsets('{"keyboard":12,"midi":"x"}')).toEqual({ keyboard: 12, midi: 0, trigger: 0 });
+    expect(parseOffsets('{"keyboard":-27,"midi":4}')).toEqual({ keyboard: -27, midi: 4, trigger: 0 });
+    expect(parseOffsets('{"keyboard":9999,"midi":-151}')).toEqual({ keyboard: 0, midi: 0, trigger: 0 });
+    expect(parseOffsets('{"trigger":-6}')).toEqual({ keyboard: 0, midi: 0, trigger: -6 });
   });
 
   it('drops negative values from the legacy store, where they were old anticipation offsets', () => {
-    expect(parseOffsets('{"keyboard":-27,"midi":4}', true)).toEqual({ keyboard: 0, midi: 4 });
+    expect(parseOffsets('{"keyboard":-27,"midi":4}', true)).toEqual({ keyboard: 0, midi: 4, trigger: 0 });
   });
 
   it('falls back to defaults for unknown count-in and voice values', () => {

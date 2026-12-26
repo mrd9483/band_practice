@@ -25,6 +25,7 @@ import {
   loadPadNotes,
   loadLength,
   loadMetronome,
+  loadTriggerEnabled,
   loadVoice,
   measuresForSeconds,
   saveCountIn,
@@ -32,6 +33,7 @@ import {
   savePadNotes,
   saveLength,
   saveMetronome,
+  saveTriggerEnabled,
   saveVoice,
   type LearnedPad,
 } from './prefs';
@@ -47,6 +49,7 @@ import { LiveView, type LiveCounts } from './ui/live';
 import { renderHistoryResults, renderResultSummary } from './ui/results';
 import { PlanEditor } from './ui/planEditor';
 import { PlanRunner } from './ui/planRunner';
+import { TriggerPanel } from './ui/triggerPanel';
 import { PlanStore } from './planStore';
 import type { SetupSnapshot } from './plans';
 
@@ -99,6 +102,19 @@ const learnButtons: Record<LearnedPad, HTMLButtonElement> = {
 const padValue = el('strong', {}, '');
 const padLabel = el('span', {}, 'Hit a pad or tap here');
 const inputPad = el('div', { class: 'input-pad', 'aria-live': 'polite' }, padValue, padLabel);
+
+// Input (piezo trigger box) setup
+/** True while the trigger box is connected. */
+let triggerOn = false;
+const trigger = new TriggerPanel({
+  onHit: handleHit,
+  onChange: (on) => {
+    triggerOn = on;
+    updateInputSummary();
+    updateSetupSummary();
+  },
+  saveEnabled: saveTriggerEnabled,
+});
 
 // Session options (Set up)
 const metronomeToggle = el('input', { type: 'checkbox' });
@@ -210,11 +226,12 @@ const hero = el(
       'p',
       {},
       'Plug in your e-kit or practice pad over USB, choose it here, and hit a pad to check it comes through. ' +
-        'No kit? The Space bar and the TAP pad work too.',
+        'Acoustic practice pad? Connect the piezo trigger box. No kit? The Space bar and the TAP pad work too.',
     ),
     el('label', { class: 'field' }, el('span', {}, 'MIDI input'), midiSelect),
     midiMessage,
     ...(['hihat', 'kick'] as const).map((pad) => el('div', { class: 'row pad-learn' }, padNoteText[pad], learnButtons[pad])),
+    trigger.element,
     el('div', { class: 'row' }, heroDone),
   ),
   inputPad,
@@ -426,9 +443,9 @@ heroClose.addEventListener('click', hideHero);
 let padTimer: number | undefined;
 /** Lights the input-setup pad for a hit, with its velocity for MIDI. */
 function showInputTest(kind: InputKind, voice: Voice, velocity?: number): void {
-  padValue.textContent = kind === 'midi' ? String(velocity ?? '') : { snare: '␣', hihat: 'H', kick: 'K' }[voice];
+  padValue.textContent = kind === 'keyboard' ? { snare: '␣', hihat: 'H', kick: 'K' }[voice] : String(velocity ?? '');
   const what = { snare: 'Snare', hihat: 'Hi-hat', kick: 'Kick' }[voice];
-  padLabel.textContent = kind === 'midi' ? `${what} · velocity` : `${what} · keyboard`;
+  padLabel.textContent = { midi: `${what} · velocity`, trigger: 'Trigger · intensity', keyboard: `${what} · keyboard` }[kind];
   inputPad.classList.remove('hit');
   void inputPad.offsetWidth; // restart the pulse
   inputPad.classList.add('hit', 'heard');
@@ -461,10 +478,12 @@ function updateSetupSummary(): void {
   hihatPad.hidden = !hasHihat;
   kickPad.hidden = !hasKick;
   const keys = ['Space for the snare', ...(hasHihat ? ['H for the hi-hat'] : []), ...(hasKick ? ['K for the kick'] : [])];
+  const triggerText = triggerOn ? 'The trigger box is connected. ' : '';
   playKeys.textContent =
-    keys.length === 1
+    triggerText +
+    (keys.length === 1
       ? 'Hit your kit, press Space, or tap the pad.'
-      : `Hit your kit, or press ${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]}, or tap the pads.`;
+      : `Hit your kit, or press ${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]}, or tap the pads.`);
   const parts = [
     `${config.bpm} BPM`,
     `${config.beatsPerMeasure}/4${hasHihat ? ' + hi-hat' : ''}${hasKick ? ' + kick' : ''}`,
@@ -697,16 +716,21 @@ function updateControls(): void {
  * metronome once its clock runs, or null if audio is unavailable or doesn't start.
  */
 async function startAudio(): Promise<Metronome | null> {
-  try {
-    audioCtx ??= new AudioContext();
-    metronome ??= new Metronome(audioCtx);
-  } catch {
-    audioCtx = null;
-    metronome = null;
-    return null;
-  }
+  const ctx = audioContext();
+  if (!ctx) return null;
+  metronome ??= new Metronome(ctx);
   if (isVoiceId(soundSelect.value)) metronome.voice = soundSelect.value;
   return (await metronome.resume()) ? metronome : null;
+}
+
+/** The app's one AudioContext, created on first use; null if audio is unavailable. */
+function audioContext(): AudioContext | null {
+  try {
+    audioCtx ??= new AudioContext();
+  } catch {
+    audioCtx = null;
+  }
+  return audioCtx;
 }
 
 /** Live offset text: for the input just played (`kind`), or every saved offset before any hit. */
@@ -979,10 +1003,16 @@ attachTapButton(kickPad, handleHit, 'kick');
 attachTapButton(calibration.tapButton, handleHit);
 attachTapButton(inputPad, handleHit);
 
+let midiText = '';
+function updateInputSummary(): void {
+  inputSummary.textContent = [midiText, triggerOn ? 'The trigger box is connected.' : ''].filter(Boolean).join(' ');
+}
+
 function setMidiMessage(text: string, warn = false): void {
   midiMessage.textContent = text;
   midiMessage.classList.toggle('warn', warn);
-  inputSummary.textContent = text;
+  midiText = text;
+  updateInputSummary();
 }
 
 function showMidiStatus(status: MidiStatus): void {
@@ -1070,5 +1100,7 @@ for (const pad of ['hihat', 'kick'] as const) {
 }
 midiSelect.addEventListener('change', () => midi.select(midiSelect.value));
 void midi.init();
+
+if (loadTriggerEnabled()) trigger.reconnect();
 
 form.emit();

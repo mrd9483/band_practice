@@ -1,6 +1,6 @@
 # Drum Practice (drum timing trainer)
 
-Vite + TypeScript app: MIDI / Space input, notated patterns with accents, timing and intensity scoring, charts, history with cloud sync.
+Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns with accents, timing and intensity scoring, charts, history with cloud sync.
 
 - Live: https://mrd9483.github.io/drum_practice/ (GitHub Pages, deployed by `.github/workflows/pages.yml` on push to `main`; `VITE_BASE=/drum_practice/` in `vite.config.ts`).
 - Checks: `npm run typecheck` (app + `tsconfig.node.json` for `api/` and `neon.ts`), `npm test`, `npm run build`.
@@ -28,4 +28,6 @@ env -u ALLOWED_USER_IDS neon deploy --env .env.local
 ## Known limits
 
 - Sign-in only persists in Chrome / Edge: the auth cookie is on Neon's domain, which Brave and Safari block as third-party. Hosting on Vercel with a same-origin auth proxy would fix that.
-- Web MIDI needs Chrome / Edge.
+- Web MIDI and Web Serial (trigger box) need Chrome / Edge.
+- Trigger box (`src/trigger/`, UI in `src/ui/triggerPanel.ts`): the piezo Nano from `hardware/` over Web Serial, input kind `trigger` with its own latency calibration. The app plays the metronome and the box's click stays off. `clock.ts` maps the box's hit times to `performance.now()`: it needs about 6 s of level lines to learn the clock rate and uses arrival times until then. The app reconnects on load, and only one program can hold the port: disconnect in the app before uploading firmware or using the trainer.
+- `public/trainer.html` is the standalone hardware tester (the box's own click and clock). Keep it; it speaks the same protocol as `src/trigger/protocol.ts`, so change both together with the firmware.

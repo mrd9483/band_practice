@@ -38,7 +38,7 @@ export function formatClock(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-const INPUT_NAME: Record<InputKind, string> = { keyboard: 'keyboard', midi: 'MIDI' };
+const INPUT_NAME: Record<InputKind, string> = { keyboard: 'keyboard', midi: 'MIDI', trigger: 'trigger box' };
 
 /** An applied input offset, e.g. "keyboard −18 ms", or "none". */
 export function formatAppliedOffset({ kind, offsetMs }: AppliedOffset): string {

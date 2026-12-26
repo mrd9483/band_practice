@@ -93,6 +93,15 @@ describe('history serialization', () => {
     expect(entryAt('2026-01-01T10:00:00Z').trace?.hits.every((h) => h.length === 4)).toBe(true);
   });
 
+  it('keeps a trigger box session’s input, offset and intensity', () => {
+    const velocities = [80, 84, 20, 90];
+    const played: Summary = { ...summary, hits: summary.hits.map((h, i) => ({ ...h, velocity: velocities[i] })) };
+    const entry = makeHistoryEntry(defaultConfig(), played, new Date('2026-01-01T10:00:00Z'), false, { kind: 'trigger', offsetMs: 42 });
+    const [parsed] = parseHistory(JSON.stringify([entry]));
+    expect(entryOffset(parsed)).toEqual({ kind: 'trigger', offsetMs: 42 });
+    expect(entryTrace(parsed)?.hits.map((h) => h.velocity)).toEqual(velocities);
+  });
+
   it('records evenness for MIDI sessions with enough hits and drops invalid stored values', () => {
     const hits = Array.from({ length: 8 }, (_, i) => ({
       time: 1000 + i * 500,

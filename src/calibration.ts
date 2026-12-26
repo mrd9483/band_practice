@@ -30,7 +30,11 @@ export interface AppliedOffset {
   offsetMs: number;
 }
 
-export const INPUT_KIND_LABEL: Record<InputKind, string> = { keyboard: 'Keyboard / TAP', midi: 'MIDI' };
+export const INPUT_KIND_LABEL: Record<InputKind, string> = {
+  keyboard: 'Keyboard / TAP',
+  midi: 'MIDI',
+  trigger: 'Trigger box',
+};
 
 export function median(values: readonly number[]): number {
   if (values.length === 0) return Number.NaN;
@@ -77,7 +81,7 @@ export function describeOffset(offsetMs: number): string {
  * `legacy`: the v1 store, where a negative value was an old anticipation offset and is dropped.
  */
 export function parseOffsets(raw: string | null, legacy = false): InputOffsets {
-  const out: InputOffsets = { keyboard: 0, midi: 0 };
+  const out: InputOffsets = { keyboard: 0, midi: 0, trigger: 0 };
   if (!raw) return out;
   let data: unknown;
   try {

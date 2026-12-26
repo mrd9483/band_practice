@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drum trainer</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f3f4f2; --panel: #ffffff; --ink: #191919; --muted: #666666;
+  --line: #dcdedb; --series: #257de0; --limit: #f47230; --band: #257de018;
+  --go: #146c2e; --stop: #b3261e; --warn: #8a4b00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111211; --panel: #191919; --ink: #efefef; --muted: #9c9c9c;
+    --line: #343634; --series: #338ced; --limit: #e76624; --band: #338ced22;
+    --go: #1f7a3a; --stop: #c23b33; --warn: #f0b45c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled, input:disabled, select:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--series); outline-offset: 2px; }
+input[type=number], input[type=text], select { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+input[type=number] { width: 76px; }
+input[type=range] { width: 100%; accent-color: var(--series); margin: 2px 0 0; }
+header { position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+header label { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+#go { min-width: 92px; font-weight: 600; color: #fff; background: var(--go); border-color: transparent; }
+#go.on { background: var(--stop); }
+#status { color: var(--muted); margin-left: auto; }
+#status.bad { color: var(--warn); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; padding: 16px 20px 40px; max-width: 1360px; margin: 0 auto; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.now { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; }
+#last { font-size: 46px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; min-width: 230px; }
+#word { color: var(--muted); min-height: 1.45em; }
+#dots { display: flex; gap: 8px; margin-left: auto; }
+#dots i { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); }
+#dots i.on { background: var(--series); border-color: var(--series); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 12px; margin-top: 14px; }
+.stats b { display: block; font-size: 21px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stats span { color: var(--muted); font-size: 13px; }
+canvas { display: block; width: 100%; }
+.wrap { position: relative; }
+#tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--panel); border-radius: 5px; padding: 5px 8px; font-size: 13px; white-space: nowrap; display: none; }
+.set { margin-top: 14px; }
+.set label { display: flex; justify-content: space-between; }
+.set output { font-variant-numeric: tabular-nums; }
+.set small, .note { color: var(--muted); font-size: 13px; display: block; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 13px; margin-top: 6px; }
+.key i { display: inline-block; width: 14px; height: 3px; margin-right: 5px; vertical-align: middle; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-weight: 500; color: var(--muted); font-size: 13px; }
+td, th { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+td button { padding: 3px 9px; }
+.scroll { overflow: auto; max-height: 320px; }
+tr.sel td { background: var(--band); }
+summary { cursor: pointer; margin-top: 12px; }
+@media (max-width: 960px) { main { grid-template-columns: minmax(0, 1fr); padding: 12px; } #status { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <button id="connect">Connect</button>
+  <button id="go" disabled>Start</button>
+  <label>BPM <input id="bpm" type="number" min="30" max="300" value="100" disabled></label>
+  <label>Beats per bar <input id="beats" type="number" min="1" max="12" value="4" style="width:60px" disabled></label>
+  <label>Playing
+    <select id="grid">
+      <option value="1">quarter notes</option>
+      <option value="2">8ths</option>
+      <option value="3">triplets</option>
+      <option value="4">16ths</option>
+    </select>
+  </label>
+  <label><input id="countin" type="checkbox" checked> 1-bar count-in</label>
+  <span id="status" role="status">Not connected</span>
+</header>
+
+<main>
+  <div class="col">
+    <section>
+      <div class="now">
+        <div><div id="last">–</div><div id="word"></div></div>
+        <div id="dots" aria-hidden="true"></div>
+      </div>
+      <div class="stats">
+        <div><b id="sHits">–</b><span>Hits</span></div>
+        <div><b id="sMean">–</b><span>Average offset</span></div>
+        <div><b id="sSd">–</b><span>Spread (std dev)</span></div>
+        <div><b id="sIn">–</b><span>Within 15 ms</span></div>
+        <div><b id="sBpm">–</b><span>Tempo you played</span></div>
+        <div><b id="sSlots">–</b><span>Notes played</span></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="head"><h2 id="title">Timing</h2><button id="csv" disabled>Export CSV</button></div>
+      <div class="wrap"><canvas id="timing" height="280" role="img" aria-label="Offset of each hit from the click. The table under the chart has the values."></canvas><div id="tip"></div></div>
+      <div class="key"><span><i style="background:var(--series)"></i>Average</span><span>Shaded band: within 15 ms</span></div>
+      <details><summary>Show as table</summary><div class="scroll"><table><thead><tr><th>Beat</th><th>Offset</th><th>Peak</th></tr></thead><tbody id="rows"></tbody></table></div></details>
+    </section>
+
+    <section>
+      <div class="head"><h2>Saved sessions</h2></div>
+      <div id="sessions"></div>
+    </section>
+  </div>
+
+  <div class="col">
+    <section>
+      <div class="head"><h2>Trigger signal</h2><button id="pause">Pause</button></div>
+      <canvas id="scope" height="170" role="img" aria-label="Live signal level from the trigger, last 2.5 seconds"></canvas>
+      <div class="key"><span><i style="background:var(--series)"></i>Signal</span><span><i style="background:var(--limit)"></i>Needed to count</span><span>▼ counted hit</span></div>
+      <p class="note" id="clip"></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button id="noise" disabled>Measure noise</button><button id="apply" hidden></button></div>
+      <p class="note" id="noiseOut">Measures for 3 seconds with hands off, then suggests a threshold.</p>
+      <div id="trigSet"></div>
+      <div class="set"><label><span>Sensitivity boost</span><input id="ref" type="checkbox" disabled></label><small>Makes readings about 4.5 times larger. Turn off if hits reach 1023.</small></div>
+    </section>
+    <section>
+      <h2>Click sound</h2>
+      <div id="clickSet"></div>
+    </section>
+    <section>
+      <h2>Timing correction</h2>
+      <div class="set"><label for="delay"><span>Sensor delay</span><span><input id="delay" type="number" step="0.5" min="-50" max="50" value="0"> ms</span></label><small>Subtracted from every offset. Leave at 0 until you've measured it.</small></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const GOOD_MS = 15, BIN_MS = 5, BINS = 500;
+
+// ---------- Storage ----------
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } },
+};
+let saved = store.get("drumSessions", []);
+$("delay").value = store.get("drumDelay", 0);
+$("grid").value = store.get("drumGrid", "1");
+$("countin").checked = store.get("drumCountIn", true);
+
+// ---------- Settings controls ----------
+const KEYS = ["version", "threshold", "scan", "lockout", "fade", "percent", "bpm", "beats",
+              "clickHz", "accentHz", "clickMs", "accentMs", "ref", "running"];
+const SLIDERS = {
+  trigSet: [
+    ["threshold", "t", "Threshold", 1, 600, 1, "", "Raise it if you get ghost hits. Lower it if soft hits are missed."],
+    ["percent", "r", "Bounce filter strength", 0, 100, 5, "%", "Raise it if one tap counts twice."],
+    ["fade", "f", "Bounce filter length", 0, 600, 10, " ms", "Lower it if quiet notes after loud ones go missing."],
+    ["lockout", "l", "Lockout", 5, 300, 5, " ms", "Nothing counts for this long after a hit."],
+    ["scan", "s", "Peak window", 1, 20, 1, " ms", "How long to look for the top of each hit."],
+  ],
+  clickSet: [
+    ["clickHz", "k", "Click pitch", 1000, 6000, 50, " Hz", "Plays when you let go. Pick the loudest."],
+    ["accentHz", "j", "Beat 1 pitch", 1000, 6000, 50, " Hz", ""],
+    ["clickMs", "d", "Click length", 2, 100, 1, " ms", ""],
+    ["accentMs", "q", "Beat 1 length", 2, 100, 1, " ms", ""],
+  ],
+};
+const sliders = {};
+for (const [box, list] of Object.entries(SLIDERS)) {
+  for (const [key, cmd, name, min, max, step, unit, help] of list) {
+    const d = document.createElement("div");
+    d.className = "set";
+    d.innerHTML = `<label for="${key}"><span>${name}</span><output id="${key}Out">–</output></label>
+      <input type="range" id="${key}" min="${min}" max="${max}" step="${step}" disabled>${help ? `<small>${help}</small>` : ""}`;
+    $(box).append(d);
+    const input = d.querySelector("input"), out = d.querySelector("output");
+    input.oninput = () => out.textContent = input.value + unit;
+    input.onchange = () => send(cmd + input.value);
+    sliders[key] = { input, out, unit };
+  }
+}
+
+// ---------- Serial ----------
+let port = null, reader = null, writer = null, ready = false, cfg = null, helloTimer = 0;
+
+function status(text, bad = false) {
+  $("status").textContent = text;
+  $("status").classList.toggle("bad", bad);
+}
+
+if (!("serial" in navigator)) {
+  $("connect").disabled = true;
+  status("This browser can't reach the Nano. Open this page in Chrome or Edge on a computer.", true);
+}
+
+$("connect").onclick = async () => {
+  if (port) return disconnect("Disconnected");
+  let picked;
+  try { picked = await navigator.serial.requestPort(); } catch { return; }
+  try {
+    await picked.open({ baudRate: 115200 });
+  } catch {
+    return status("Couldn't open the port. Close Serial Monitor and any screen session, then try again.", true);
+  }
+  port = picked;
+  writer = port.writable.getWriter();
+  $("connect").textContent = "Disconnect";
+  status("Waiting for the Nano…");
+  readLoop();
+  // Opening the port resets the Nano, which then reports its settings
+  helloTimer = setTimeout(() => {
+    send("p");
+    helloTimer = setTimeout(() => {
+      if (!ready) status("No answer. Upload drum_trainer.ino, then reconnect.", true);
+    }, 1500);
+  }, 2500);
+};
+
+async function send(cmd) {
+  if (!writer) return;
+  try { await writer.write(new TextEncoder().encode(cmd + "\n")); }
+  catch { disconnect("Lost the connection to the Nano", true); }
+}
+
+async function readLoop() {
+  const decoder = new TextDecoder();
+  let buf = "";
+  reader = port.readable.getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const l of lines) onLine(l.trim());
+    }
+  } catch {
+    disconnect("Lost the connection to the Nano", true);
+  }
+}
+
+async function disconnect(msg, bad = false) {
+  if (!port) return;
+  const p = port, r = reader, w = writer;
+  if (ready && !bad) { await send("x"); await send("e0"); }
+  port = reader = writer = null;
+  ready = false;
+  clearTimeout(helloTimer);
+  finishSession();
+  $("connect").textContent = "Connect";
+  enable(false);
+  status(msg, bad);
+  try { await r?.cancel(); r?.releaseLock(); } catch {}
+  try { w?.releaseLock(); await p.close(); } catch {}
+}
+
+function enable(on) {
+  const run = !!live;
+  $("go").disabled = !on;
+  $("noise").disabled = !on || run;
+  $("ref").disabled = !on || run;
+  $("bpm").disabled = $("beats").disabled = !on || run;
+  for (const s of Object.values(sliders)) s.input.disabled = !on;
+  $("go").textContent = run ? "Stop" : "Start";
+  $("go").classList.toggle("on", run);
+}
+
+function onLine(line) {
+  // The reset on connect can leave a stray byte in front of the first line
+  line = line.replace(/^[^A-Za-z]+/, "");
+  const p = line.split(",");
+  if (p[0] === "S" && p.length === KEYS.length + 1) onSettings(p.slice(1).map(Number));
+  else if (p[0] === "H" && p.length === 5) onHit(p.slice(1).map(Number));
+  else if (p[0] === "C" && p.length === 2) onClick(+p[1]);
+  else if (p[0] === "E" && p.length === 2) onLevel(+p[1]);
+  else if (!ready && /^(hit |threshold )/.test(line)) {
+    clearTimeout(helloTimer);
+    status("The Nano has the older tuning sketch. Upload drum_trainer.ino, then reconnect.", true);
+  }
+}
+
+function onSettings(v) {
+  if (v.some(Number.isNaN)) return;
+  cfg = Object.fromEntries(KEYS.map((k, i) => [k, v[i]]));
+  if (!ready) {
+    ready = true;
+    clearTimeout(helloTimer);
+    status("Connected");
+    send("e1");
+  }
+  for (const [k, s] of Object.entries(sliders)) {
+    if (document.activeElement === s.input && s.input.matches(":active")) continue;
+    s.input.value = cfg[k];
+    s.out.textContent = cfg[k] + s.unit;
+  }
+  if (document.activeElement !== $("bpm")) $("bpm").value = cfg.bpm;
+  if (document.activeElement !== $("beats")) $("beats").value = cfg.beats;
+  $("ref").checked = !!cfg.ref;
+  if (cfg.running && !live) beginSession();
+  if (!cfg.running && live) finishSession();
+  drawDots(-1);
+  enable(true);
+}
+
+// ---------- Sessions ----------
+let live = null, shown = null, dirty = true;
+
+function beginSession() {
+  live = { id: Date.now(), bpm: cfg.bpm, beats: cfg.beats, grid: +$("grid").value,
+           skip: $("countin").checked ? cfg.beats : 0, delay: +$("delay").value || 0, hits: [] };
+  shown = live;
+  $("last").textContent = "–";
+  $("word").textContent = live.skip ? "Count-in" : "";
+  refresh();
+}
+
+function finishSession() {
+  if (!live) return;
+  const s = live;
+  live = null;
+  if (s.hits.length) {
+    saved.unshift(s);
+    if (!store.set("drumSessions", saved)) status("Couldn't save this session in the browser. Export it as CSV.", true);
+  }
+  enable(ready);
+  refresh();
+}
+
+// Hits are stored as [beat, offset ms, peak]. The grid is applied when viewing.
+function points(s) {
+  const period = 60000 / s.bpm, out = [];
+  for (const [beat, off, peak] of s.hits) {
+    const pos = (beat + (off - s.delay) / period) * s.grid;
+    const slot = Math.round(pos);
+    if (slot < s.skip * s.grid) continue;
+    out.push({ slot, beat: slot / s.grid, off: (pos - slot) * period / s.grid, peak });
+  }
+  return out;
+}
+
+function stats(s, pts) {
+  const n = pts.length;
+  if (!n) return null;
+  const mean = pts.reduce((a, p) => a + p.off, 0) / n;
+  const sd = n > 1 ? Math.sqrt(pts.reduce((a, p) => a + (p.off - mean) ** 2, 0) / (n - 1)) : null;
+  const good = pts.filter(p => Math.abs(p.off) <= GOOD_MS).length / n;
+  let bpm = null;
+  if (n >= 8) {
+    const mx = pts.reduce((a, p) => a + p.beat, 0) / n;
+    let xy = 0, xx = 0;
+    for (const p of pts) { xy += (p.beat - mx) * (p.off - mean); xx += (p.beat - mx) ** 2; }
+    if (xx) bpm = 60000 / (60000 / s.bpm + xy / xx);
+  }
+  const slots = new Set(pts.map(p => p.slot)).size;
+  return { n, mean, sd, good, bpm, slots, of: pts[n - 1].slot - pts[0].slot + 1 };
+}
+
+const ms = (v, d = 1) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d) + " ms";
+const barBeat = (s, beat) => `${Math.floor(beat / s.beats) + 1}.${+(beat % s.beats + 1).toFixed(2)}`;
+const when = s => new Date(s.id).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function onHit([, peak, beat, offUs]) {
+  scopeHit(peak);
+  if (!live || beat < 0) {
+    if (!live) { $("last").textContent = "Peak " + peak; $("word").textContent = "Press Start to measure timing"; }
+    return;
+  }
+  live.hits.push([beat, Math.round(offUs / 10) / 100, peak]);
+  const pts = points({ ...live, hits: live.hits.slice(-1) });
+  if (pts.length) {
+    const o = pts[0].off;
+    $("last").textContent = ms(o);
+    $("word").textContent = Math.abs(o) < 0.05 ? "On the click" : o < 0 ? "Early" : "Late";
+  }
+  dirty = true;
+}
+
+function onClick(beat) {
+  if (!live) return;
+  drawDots(beat % live.beats);
+  if (live.skip && beat === live.skip && $("word").textContent === "Count-in") $("word").textContent = "Go";
+}
+
+function drawDots(on) {
+  const n = cfg?.beats ?? 4, box = $("dots");
+  if (box.children.length !== n) box.innerHTML = "<i></i>".repeat(n);
+  [...box.children].forEach((d, i) => d.classList.toggle("on", i === on));
+}
+
+function refresh() { dirty = true; drawSessions(); }
+
+function drawSessions() {
+  if (!saved.length) {
+    $("sessions").innerHTML = '<p class="note">Sessions are saved here when you press Stop. They stay in this browser.</p>';
+    return;
+  }
+  $("sessions").innerHTML = `<div class="scroll"><table><thead><tr><th>When</th><th>BPM</th><th>Hits</th><th>Average</th><th>Spread</th><th></th></tr></thead><tbody>${
+    saved.map((s, i) => {
+      const t = stats(s, points(s));
+      return `<tr class="${s === shown ? "sel" : ""}"><td>${when(s)}</td><td>${s.bpm}</td><td>${t ? t.n : 0}</td><td>${t ? ms(t.mean) : "–"}</td><td>${t?.sd != null ? t.sd.toFixed(1) + " ms" : "–"}</td><td><button data-view="${i}">View</button> <button data-del="${i}">Delete</button></td></tr>`;
+    }).join("")}</tbody></table></div>`;
+}
+
+$("sessions").onclick = e => {
+  const { view, del } = e.target.dataset;
+  if (view !== undefined && !live) {
+    shown = saved[view];
+    $("grid").value = shown.grid;
+    refresh();
+  }
+  if (del !== undefined) {
+    if (e.target.textContent === "Delete") { e.target.textContent = "Really delete?"; return; }
+    const [gone] = saved.splice(del, 1);
+    if (gone === shown) shown = null;
+    store.set("drumSessions", saved);
+    refresh();
+  }
+};
+
+$("csv").onclick = () => {
+  const s = shown, d = new Date(s.id), pad = n => String(n).padStart(2, "0");
+  const rows = points(s).map(p => [+(p.beat + 1).toFixed(3), barBeat(s, p.beat), p.off.toFixed(2), p.peak].join(","));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([`beat,bar_beat,offset_ms,peak\n${rows.join("\n")}\n`], { type: "text/csv" }));
+  a.download = `drum-session-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}-${s.bpm}bpm.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+// ---------- Top bar ----------
+$("go").onclick = () => send(live ? "x" : "g");
+$("bpm").onchange = () => send("b" + $("bpm").value);
+$("beats").onchange = () => send("n" + $("beats").value);
+$("ref").onchange = () => send("a" + ($("ref").checked ? 1 : 0));
+$("countin").onchange = () => store.set("drumCountIn", $("countin").checked);
+$("grid").onchange = () => {
+  store.set("drumGrid", $("grid").value);
+  if (shown) { shown.grid = +$("grid").value; if (!live) store.set("drumSessions", saved); }
+  refresh();
+};
+$("delay").onchange = () => {
+  const v = +$("delay").value || 0;
+  store.set("drumDelay", v);
+  if (shown) { shown.delay = v; if (!live) store.set("drumSessions", saved); }
+  refresh();
+};
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && !e.target.closest("input,select,button,summary") && !$("go").disabled) {
+    e.preventDefault();
+    $("go").click();
+  }
+});
+
+// ---------- Noise ----------
+let noise = null;
+$("noise").onclick = () => {
+  noise = { hi: 0, left: 600 };
+  $("noise").disabled = true;
+  $("apply").hidden = true;
+  $("noiseOut").textContent = "Hands off…";
+};
+function noiseStep(v) {
+  if (!noise) return;
+  noise.hi = Math.max(noise.hi, v);
+  if (--noise.left) return;
+  const hi = noise.hi, pick = Math.max(Math.ceil(hi * 1.5), hi + 5);
+  noise = null;
+  $("noise").disabled = !!live;
+  if (hi > 500) {
+    $("noiseOut").textContent = `The signal reached ${hi} at rest. Check the wiring and solder joints.`;
+    return;
+  }
+  $("noiseOut").textContent = `Highest at rest: ${hi}. Use ${pick} or more, but keep it below your softest hit.`;
+  $("apply").textContent = `Set threshold to ${pick}`;
+  $("apply").hidden = false;
+  $("apply").onclick = () => { send("t" + pick); $("apply").hidden = true; };
+}
+
+// ---------- Scope ----------
+let levels = new Array(BINS).fill(0), total = 0, marks = [], paused = false, frozen = null;
+$("pause").onclick = () => {
+  paused = !paused;
+  frozen = paused ? { levels: [...levels], total, marks: marks.map(m => ({ ...m })), cfg: { ...cfg } } : null;
+  $("pause").textContent = paused ? "Resume" : "Pause";
+};
+function onLevel(v) {
+  levels.push(v);
+  if (levels.length > BINS) levels.shift();
+  total++;
+  noiseStep(v);
+}
+function scopeHit(peak) {
+  // A hit is reported once its peak window ends, so step back by that long
+  marks.push({ at: total - cfg.scan / BIN_MS, peak });
+  marks = marks.filter(m => m.at > total - BINS - 200);
+}
+
+function canvas(id) {
+  const c = $(id), r = window.devicePixelRatio || 1, w = c.clientWidth, h = +c.dataset.h || (c.dataset.h = c.getAttribute("height"), +c.dataset.h);
+  c.style.height = h + "px";
+  if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) { c.width = Math.round(w * r); c.height = Math.round(h * r); }
+  const g = c.getContext("2d");
+  g.setTransform(r, 0, 0, r, 0, 0);
+  g.clearRect(0, 0, w, h);
+  g.font = "12px system-ui, sans-serif";
+  return [g, w, h];
+}
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+function drawScope() {
+  const [g, w, h] = canvas("scope");
+  const v = frozen || { levels, total, marks, cfg };
+  const c = v.cfg?.threshold ? v.cfg : null;
+  const top = 18, bot = h - 18, left = 32;
+  const hi = Math.max(...v.levels, c ? c.threshold * 1.4 : 0);
+  const max = [32, 64, 128, 256, 512].find(m => hi <= m) || 1023;
+  const x = i => left + (w - left) * i / (BINS - 1), y = a => bot - (bot - top) * Math.min(a, max) / max;
+  g.fillStyle = css("--muted");
+  g.fillText(max, 0, top + 4);
+  g.fillText("0", 0, bot + 4);
+  g.fillText("2.5 s ago", left, h - 2);
+  g.textAlign = "right"; g.fillText("now", w, h - 2); g.textAlign = "left";
+  g.strokeStyle = css("--line"); g.lineWidth = 1;
+  g.beginPath(); g.moveTo(left, bot + .5); g.lineTo(w, bot + .5); g.stroke();
+
+  g.strokeStyle = css("--series"); g.lineWidth = 1.5;
+  g.beginPath();
+  v.levels.forEach((a, i) => i ? g.lineTo(x(i), y(a)) : g.moveTo(x(i), y(a)));
+  g.stroke();
+
+  if (c) {
+    const start = v.total - v.levels.length;
+    g.strokeStyle = css("--limit"); g.lineWidth = 2;
+    g.beginPath();
+    let m = 0;
+    for (let i = 0; i < v.levels.length; i++) {
+      const t = start + i;
+      while (m < v.marks.length && v.marks[m].at <= t) m++;
+      const hit = v.marks[m - 1];
+      let lim = c.threshold;
+      if (hit) {
+        const since = (t - hit.at) * BIN_MS;
+        if (since < c.lockout) lim = max;
+        else if (since < c.fade) lim = Math.max(lim, hit.peak * c.percent / 100 * (c.fade - since) / c.fade);
+      }
+      i ? g.lineTo(x(i), y(lim)) : g.moveTo(x(i), y(lim));
+    }
+    g.stroke();
+    g.fillStyle = css("--ink"); g.textAlign = "center";
+    for (const k of v.marks) if (k.at >= start) g.fillText("▼", x(k.at - start), 11);
+    g.textAlign = "left";
+    $("clip").textContent = v.marks.some(k => k.at >= start && k.peak >= 1020)
+      ? (c.ref ? "Hits are maxing out. Turn off the sensitivity boost." : "Hits are maxing out. Soften the contact with the piezo.") : "";
+  }
+}
+
+// ---------- Timing chart ----------
+let plot = [];
+function drawTiming() {
+  const s = shown, pts = s ? points(s) : [], t = s ? stats(s, pts) : null;
+  $("title").textContent = !s ? "Timing" : s === live ? `Timing, live at ${s.bpm} BPM` : `Timing, ${when(s)} at ${s.bpm} BPM`;
+  $("csv").disabled = !pts.length;
+  $("sHits").textContent = t ? t.n : "–";
+  $("sMean").textContent = t ? ms(t.mean) : "–";
+  $("sSd").textContent = t?.sd != null ? t.sd.toFixed(1) + " ms" : "–";
+  $("sIn").textContent = t ? Math.round(t.good * 100) + "%" : "–";
+  $("sBpm").textContent = t?.bpm ? t.bpm.toFixed(1) : "–";
+  $("sSlots").textContent = t ? `${t.slots} of ${t.of}` : "–";
+  $("rows").innerHTML = pts.slice(-500).map(p => `<tr><td>${barBeat(s, p.beat)}</td><td>${ms(p.off)}</td><td>${p.peak}</td></tr>`).join("");
+
+  const [g, w, h] = canvas("timing");
+  const left = 52, right = w - 8, top = 12, bot = h - 24;
+  const biggest = Math.max(25, ...pts.map(p => Math.abs(p.off)));
+  const lim = [30, 50, 75, 100, 150, 200, 300, 500, 1000].find(m => biggest <= m * .95) || 2000;
+  const x0 = pts.length ? pts[0].beat : 0, x1 = Math.max(x0 + 16, pts.length ? pts[pts.length - 1].beat : 0);
+  const x = b => left + 8 + (right - left - 16) * (b - x0) / (x1 - x0), y = o => (top + bot) / 2 - (bot - top) / 2 * o / lim;
+  g.fillStyle = css("--band");
+  g.fillRect(left, y(GOOD_MS), right - left, y(-GOOD_MS) - y(GOOD_MS));
+  g.strokeStyle = css("--line"); g.lineWidth = 1; g.fillStyle = css("--muted");
+  for (const o of [lim, lim / 2, 0, -lim / 2, -lim]) {
+    g.beginPath(); g.moveTo(left, y(o)); g.lineTo(right, y(o)); g.stroke();
+    g.textAlign = "right"; g.fillText(o > 0 ? "+" + o : o < 0 ? "−" + -o : "0", left - 6, y(o) + 4);
+  }
+  g.textAlign = "left";
+  g.fillText("Late (ms)", left + 4, top + 14);
+  g.fillText("Early (ms)", left + 4, bot - 6);
+  const beats = s?.beats || 4, every = beats * Math.max(1, Math.ceil((x1 - x0) / beats / 10));
+  g.textAlign = "center";
+  for (let b = Math.ceil(x0 / every) * every; b <= x1; b += every) g.fillText("Bar " + (b / beats + 1), Math.min(Math.max(x(b), left + 16), right - 18), h - 6);
+  if (!pts.length) g.fillText(live ? "Waiting for hits" : "Connect, press Start, and play along", (left + right) / 2, y(0) - 8);
+
+  if (t) {
+    g.strokeStyle = css("--series"); g.lineWidth = 2;
+    g.beginPath(); g.moveTo(left, y(t.mean)); g.lineTo(right, y(t.mean)); g.stroke();
+  }
+  plot = pts.map(p => ({ ...p, x: x(p.beat), y: y(p.off) }));
+  const rad = pts.length > 600 ? 2.5 : 4;
+  g.strokeStyle = css("--panel"); g.fillStyle = css("--series"); g.lineWidth = 2;
+  for (const p of plot) { g.beginPath(); g.arc(p.x, p.y, rad, 0, 7); if (rad > 3) g.stroke(); g.fill(); }
+}
+$("timing").onmousemove = e => {
+  const tip = $("tip");
+  let best = null, dist = 20;
+  for (const p of plot) { const d = Math.hypot(p.x - e.offsetX, p.y - e.offsetY); if (d < dist) { dist = d; best = p; } }
+  tip.style.display = best ? "block" : "none";
+  if (!best) return;
+  tip.textContent = `Bar ${barBeat(shown, best.beat)}: ${ms(best.off)}, peak ${best.peak}`;
+  tip.style.left = Math.min(best.x + 10, $("timing").clientWidth - tip.offsetWidth) + "px";
+  tip.style.top = Math.max(0, best.y - 36) + "px";
+};
+$("timing").onmouseleave = () => $("tip").style.display = "none";
+
+// ---------- Draw ----------
+window.addEventListener("resize", () => dirty = true);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => dirty = true);
+function frame() {
+  if (!paused) drawScope();
+  if (dirty) { dirty = false; drawTiming(); }
+  requestAnimationFrame(frame);
+}
+drawDots(-1);
+drawSessions();
+frame();
+</script>
+</body>
+</html>

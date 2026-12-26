@@ -1,13 +1,13 @@
 import type { Voice } from './engine';
 
 /** Where a hit came from; latency calibration is stored per kind. */
-export type InputKind = 'keyboard' | 'midi';
+export type InputKind = 'keyboard' | 'midi' | 'trigger';
 
-export const INPUT_KINDS: readonly InputKind[] = ['keyboard', 'midi'];
+export const INPUT_KINDS: readonly InputKind[] = ['keyboard', 'midi', 'trigger'];
 
 /**
- * `voice`: the drum hit (snare, hi-hat or kick). `velocity`: how hard the hit was, MIDI 1–127;
- * absent for keyboard/TAP hits, which have no intensity.
+ * `voice`: the drum hit (snare, hi-hat or kick). `velocity`: how hard the hit was, 1–127 (MIDI
+ * velocity, or the trigger box's peak); absent for keyboard/TAP hits, which have no intensity.
  */
 export type HitHandler = (timeMs: number, kind: InputKind, voice: Voice, velocity?: number) => void;
 

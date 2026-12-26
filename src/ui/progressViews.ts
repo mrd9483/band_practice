@@ -10,7 +10,7 @@ import { el } from './dom';
  */
 export function evennessCell(values: Partial<Record<Drum, number | Best>>): HTMLTableCellElement {
   const drums = DRUMS.filter((d) => values[d] !== undefined);
-  const cell = el('td', { class: 'num evenness', title: 'Hit intensity evenness per drum (MIDI sessions only)' });
+  const cell = el('td', { class: 'num evenness', title: 'Hit intensity evenness per drum (MIDI and trigger box sessions only)' });
   if (drums.length === 0) {
     cell.append('—');
     return cell;

@@ -78,3 +78,8 @@ export const savePadNotes = (pad: LearnedPad, notes: readonly number[]): void =>
 /** On unless the player turned it off. */
 export const loadMetronome = (): boolean => readKey(METRONOME_KEY) !== '0';
 export const saveMetronome = (on: boolean): void => writeKey(METRONOME_KEY, on ? '1' : '0');
+
+const TRIGGER_KEY = 'metro-practice.trigger.v1';
+/** Whether to reconnect to the piezo trigger box on load. Its settings live in the box. */
+export const loadTriggerEnabled = (): boolean => readKey(TRIGGER_KEY) === '1';
+export const saveTriggerEnabled = (on: boolean): void => writeKey(TRIGGER_KEY, on ? '1' : '0');
