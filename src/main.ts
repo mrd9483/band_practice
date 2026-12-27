@@ -47,7 +47,7 @@ import { clearHistory, loadConfig, loadHistory, readKey, saveConfig, saveHistory
 import { CalibrationPanel } from './ui/calibrationPanel';
 import { ConfigForm } from './ui/configForm';
 import { el } from './ui/dom';
-import { renderHistory } from './ui/historyTable';
+import { entryKey, renderHistory } from './ui/historyTable';
 import { renderBests, renderLadder } from './ui/progressViews';
 import { LiveView, type LiveCounts } from './ui/live';
 import { renderHistoryResults, renderResultSummary } from './ui/results';
@@ -595,8 +595,6 @@ function updateShowOptions(): void {
   showSelect.value = selected === 'all' || selected === 'same' || groups.some((g) => g.key === selected) ? selected : 'all';
 }
 
-const sameEntry = (a: HistoryEntry, b: HistoryEntry): boolean => (a.id ? a.id === b.id : a === b);
-
 /** Opens a saved session's results, fetching its per-hit data from the account when this browser lacks it. */
 async function openSession(entry: HistoryEntry): Promise<void> {
   const name = entry.patternName ?? patternNames(patternStore.patterns, history).get(entry.pattern);
@@ -622,21 +620,51 @@ closeResultsButton.addEventListener('click', closeSession);
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 /** Deletes one session from this browser and, when signed in, from the account. */
-function deleteSession(entry: HistoryEntry): void {
+/** Keys of the sessions ticked in the history table. */
+const selectedSessions = new Set<string>();
+let deletingSessions = false;
+/** Requests sent at once when deleting several sessions. */
+const DELETE_BATCH = 5;
+
+async function deleteSessions(entries: readonly HistoryEntry[]): Promise<void> {
+  if (deletingSessions || entries.length === 0) return;
   const where = sync.signedIn ? 'your account and this browser' : 'this browser';
-  if (!confirm(`Delete the session from ${dateTime.format(new Date(entry.date))}? It is removed from ${where}.`)) return;
-  (entry.id ? sync.deleteSession(entry.id) : Promise.resolve())
-    .then(() => {
-      history = history.filter((e) => !sameEntry(e, entry));
-      saveHistory(history.slice(0, MAX_HISTORY));
-      if (openEntry && sameEntry(openEntry, entry)) closeSession();
-      if (lastEntry && sameEntry(lastEntry, entry)) {
-        lastEntry = null;
-        playResult.hidden = true;
-      }
-      showHistory();
-    })
-    .catch((err: unknown) => alert(`Could not delete: ${err instanceof Error ? err.message : String(err)}`));
+  const question =
+    entries.length === 1
+      ? `Delete the session from ${dateTime.format(new Date(entries[0].date))}? It is removed from ${where}.`
+      : `Delete ${entries.length} sessions? They are removed from ${where}. This cannot be undone.`;
+  if (!confirm(question)) return;
+  deletingSessions = true;
+  historyBody.inert = true;
+  const failures: unknown[] = [];
+  const removed = new Set<string>();
+  for (let i = 0; i < entries.length; i += DELETE_BATCH) {
+    await Promise.all(
+      entries.slice(i, i + DELETE_BATCH).map(async (e) => {
+        try {
+          if (e.id) await sync.deleteSession(e.id);
+          removed.add(entryKey(e));
+        } catch (err) {
+          failures.push(err);
+        }
+      }),
+    );
+  }
+  deletingSessions = false;
+  historyBody.inert = false;
+  history = history.filter((e) => !removed.has(entryKey(e)));
+  saveHistory(history.slice(0, MAX_HISTORY));
+  if (openEntry && removed.has(entryKey(openEntry))) closeSession();
+  if (lastEntry && removed.has(entryKey(lastEntry))) {
+    lastEntry = null;
+    playResult.hidden = true;
+  }
+  showHistory();
+  if (failures.length > 0) {
+    const [err] = failures;
+    const what = entries.length === 1 ? 'the session' : `${failures.length} of ${entries.length} sessions`;
+    alert(`Could not delete ${what}: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 function showProgress(): void {
@@ -664,10 +692,19 @@ function showHistory(): void {
   } else if (show !== 'all') {
     shown = history.filter((e) => groupKey(e) === show);
   }
+  // Only sessions in view stay ticked, so none is deleted unseen.
+  const inView = new Set(shown.map(entryKey));
+  for (const key of selectedSessions) if (!inView.has(key)) selectedSessions.delete(key);
   historyBody.replaceChildren(
     history.length > 0 && shown.length === 0
       ? el('p', { class: 'hint' }, 'No saved sessions with the current BPM, pattern and length yet.')
-      : renderHistory(shown, patternNames(patternStore.patterns, history), (entry) => void openSession(entry), deleteSession),
+      : renderHistory(
+          shown,
+          patternNames(patternStore.patterns, history),
+          (entry) => void openSession(entry),
+          selectedSessions,
+          (entries) => void deleteSessions(entries),
+        ),
   );
 }
 showHistory();

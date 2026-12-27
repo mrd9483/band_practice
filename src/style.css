@@ -320,19 +320,21 @@ button.ghost:hover:not(:disabled) { background: var(--card); }
 .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 /* Tables */
-.table-wrap { position: relative; overflow-x: auto; }
+/* Tables never scroll sideways: cells wrap, and in a narrow space each row turns into a small card. */
+.table-wrap { position: relative; container-type: inline-size; overflow-x: clip; }
 table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
-th { color: var(--muted); font-weight: 500; }
+th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+td.num { white-space: nowrap; }
+th { vertical-align: bottom; color: var(--muted); font-weight: 500; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Patterns with hi-hat and kick lines are long: one drum per row. */
-td.pattern { min-width: 14em; max-width: 26em; white-space: normal; }
+td.pattern { overflow-wrap: anywhere; min-width: 9em; }
 .pattern-part { display: block; }
 td.pattern.named .pattern-part { color: var(--muted); font-size: 0.85em; }
 .session-pattern { max-width: 760px; margin: 4px 0 20px; }
 .session-pattern .hint { margin-top: 8px; }
 /* Table markers with a hover popup (also shown while the row has keyboard focus). The popup sits
-   beside the marker, inside the row's height, so the scrolling table wrapper doesn't clip it. */
+   beside the marker, inside the row's height, so the table wrapper doesn't clip it. */
 .tip { position: relative; display: inline-block; cursor: help; font-size: 0.85rem; }
 .tip::after {
   content: attr(data-tip); position: absolute; top: 50%; left: calc(100% + 8px); transform: translateY(-50%); z-index: 5;
@@ -348,6 +350,32 @@ td.actions { width: 1%; padding: 2px 4px; text-align: right; }
 td.actions .icon-button { width: 30px; height: 30px; opacity: 0.55; }
 tr:hover td.actions .icon-button, td.actions .icon-button:focus-visible { opacity: 1; }
 td.actions .icon-button:hover { color: var(--missed); }
+
+td.select { width: 1%; padding: 0; }
+.pick { display: grid; place-items: center; min-width: 36px; min-height: 36px; cursor: pointer; }
+.pick input, .select-bar input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.select-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding-left: 9px; }
+.select-bar .check { display: flex; align-items: center; gap: 10px; margin: 0; }
+tr:has(.pick input:checked) td { background: var(--card-2); }
+
+@container (max-width: 860px) {
+  table.history .detail, table.history .evenness { display: none; }
+}
+@container (max-width: 600px) {
+  .table-wrap table, .table-wrap tbody { display: block; }
+  .table-wrap thead { display: none; }
+  .table-wrap tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; padding: 12px 4px; border-bottom: 1px solid var(--border); }
+  .table-wrap td { display: block; border: 0; padding: 0; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .table-wrap td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); font-size: 0.75rem; font-weight: 400; }
+  .table-wrap td.pattern { grid-column: 1 / -1; width: auto; }
+  .table-wrap table.history tr { grid-template-columns: 36px repeat(4, minmax(0, 1fr)) 34px; }
+  .table-wrap table.history .select { grid-area: 1 / 1 / span 3; width: auto; }
+  .table-wrap table.history .date { grid-area: 1 / 2 / auto / span 4; color: var(--muted); }
+  .table-wrap table.history .actions { grid-area: 1 / 6 / span 2; width: auto; }
+  .table-wrap table.history .pattern { grid-area: 2 / 2 / auto / span 4; }
+  .table-wrap table.history td[data-label] { grid-row: 3; }
+  .table-wrap .tip::after { left: auto; right: calc(100% + 8px); white-space: normal; width: 170px; }
+}
 
 @media (max-width: 600px) {
   .counters { grid-template-columns: repeat(3, 1fr); }

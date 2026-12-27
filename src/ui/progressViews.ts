@@ -10,7 +10,7 @@ import { el } from './dom';
  */
 export function evennessCell(values: Partial<Record<Drum, number | Best>>): HTMLTableCellElement {
   const drums = DRUMS.filter((d) => values[d] !== undefined);
-  const cell = el('td', { class: 'num evenness', title: 'Hit intensity evenness per drum (MIDI and trigger box sessions only)' });
+  const cell = el('td', { class: 'num evenness', 'data-label': 'Evenness', title: 'Hit intensity evenness per drum (MIDI and trigger box sessions only)' });
   if (drums.length === 0) {
     cell.append('—');
     return cell;
@@ -43,9 +43,9 @@ export function patternCell(pattern: string, name: string | undefined, attrs: Re
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const when = (iso: string): string => day.format(new Date(iso));
 
-function bestCell(best: Best | null, text: (v: number) => string): HTMLElement {
-  if (best === null) return el('td', { class: 'num' }, '—');
-  return el('td', { class: 'num', title: `Set ${when(best.date)}` }, text(best.value), el('span', { class: 'when' }, when(best.date)));
+function bestCell(label: string, best: Best | null, text: (v: number) => string): HTMLElement {
+  if (best === null) return el('td', { class: 'num', 'data-label': label }, '—');
+  return el('td', { class: 'num', 'data-label': label, title: `Set ${when(best.date)}` }, text(best.value), el('span', { class: 'when' }, when(best.date)));
 }
 
 /** Personal bests per pattern + tempo; clicking a row shows that group's sessions. */
@@ -59,10 +59,10 @@ export function renderBests(rows: readonly GroupBests[], names: Names, onSelect:
       'tr',
       { class: 'selectable', tabindex: '0', title: 'Show these sessions in the history below' },
       patternCell(r.pattern, names.get(r.pattern)),
-      el('td', { class: 'num' }, String(r.bpm)),
-      el('td', { class: 'num' }, String(r.sessions)),
-      bestCell(r.perfectPct, formatPercent),
-      bestCell(r.meanDeviationMs, (v) => `${v.toFixed(1)} ms`),
+      el('td', { class: 'num', 'data-label': 'BPM' }, String(r.bpm)),
+      el('td', { class: 'num', 'data-label': 'Sessions' }, String(r.sessions)),
+      bestCell('Best perfect', r.perfectPct, formatPercent),
+      bestCell('Lowest mean |dev|', r.meanDeviationMs, (v) => `${v.toFixed(1)} ms`),
       evennessCell(r.evenness),
     );
     const select = (): void => onSelect(r.key);
@@ -95,12 +95,12 @@ export function renderLadder(rows: readonly LadderRow[], names: Names, threshold
         {},
         patternCell(r.pattern, names.get(r.pattern)),
         r.highest
-          ? el('td', { class: 'num ladder-top' }, `${r.highest.bpm} BPM`, el('span', { class: 'when' }, when(r.highest.date)))
-          : el('td', { class: 'num' }, `not yet ${thresholdPct}%`),
+          ? el('td', { class: 'num ladder-top', 'data-label': `Fastest at ≥ ${thresholdPct}%` }, `${r.highest.bpm} BPM`, el('span', { class: 'when' }, when(r.highest.date)))
+          : el('td', { class: 'num', 'data-label': `Fastest at ≥ ${thresholdPct}%` }, `not yet ${thresholdPct}%`),
         r.next
-          ? el('td', { class: 'num' }, attemptText(r.next), el('span', { class: 'when' }, when(r.next.date)))
-          : el('td', { class: 'num' }, '—'),
-        el('td', { class: 'num' }, String(r.sessions)),
+          ? el('td', { class: 'num', 'data-label': 'Best faster' }, attemptText(r.next), el('span', { class: 'when' }, when(r.next.date)))
+          : el('td', { class: 'num', 'data-label': 'Best faster' }, '—'),
+        el('td', { class: 'num', 'data-label': 'Sessions' }, String(r.sessions)),
       ),
     );
   }
