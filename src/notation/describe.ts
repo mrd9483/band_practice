@@ -40,20 +40,32 @@ function parseLine(text: string): NoteEntry[] | null {
   return Array.from({ length: repeat ? Number(repeat[1]) : 1 }, () => cell).flat();
 }
 
-/** A saved pattern read back: its lines and measure length; null if the text is malformed. */
+/** A saved pattern read back: its lines (as measures) and beats per measure; null if the text is malformed. */
 export function parsePattern(text: string): { lines: KitLines; beats: number } | null {
-  const lines: { snare: NoteEntry[]; hihat: NoteEntry[]; kick: NoteEntry[] } = { snare: [], hihat: [], kick: [] };
+  const lines: Partial<KitLines> = {};
   let measure: number | null = null;
+  let count: number | null = null;
   for (const part of text.split(' | ')) {
     const drum = part.startsWith('hi-hat ') ? 'hihat' : part.startsWith('kick ') ? 'kick' : 'snare';
-    const entries = parseLine(drum === 'snare' ? part : part.slice(part.indexOf(' ') + 1));
-    if (!entries) return null;
-    const ticks = entries.reduce((s, e) => s + e.ticks, 0);
-    if (ticks % TICKS_PER_BEAT !== 0 || (measure !== null && ticks !== measure)) return null;
-    measure = ticks;
-    lines[drum] = entries;
+    const line: NoteEntry[][] = [];
+    for (const m of (drum === 'snare' ? part : part.slice(part.indexOf(' ') + 1)).split(' / ')) {
+      const entries = parseLine(m);
+      if (!entries) return null;
+      const ticks = entries.reduce((s, e) => s + e.ticks, 0);
+      if (ticks % TICKS_PER_BEAT !== 0 || (measure !== null && ticks !== measure)) return null;
+      measure = ticks;
+      line.push(entries);
+    }
+    if (count !== null && line.length !== count) return null;
+    count = line.length;
+    lines[drum] = line;
   }
-  return measure ? { lines, beats: measure / TICKS_PER_BEAT } : null;
+  if (!measure || !count) return null;
+  const empty = (): NoteEntry[][] => Array.from({ length: count as number }, () => []);
+  return {
+    lines: { snare: lines.snare ?? empty(), hihat: lines.hihat ?? empty(), kick: lines.kick ?? empty() },
+    beats: measure / TICKS_PER_BEAT,
+  };
 }
 
 interface Onset {
@@ -100,7 +112,7 @@ const NAMED = PRESETS.filter((p) => new Set(p.cell.map((e) => e.ticks)).size > 1
 const MAX_COUNTED = 6;
 
 /** Counting name of a position: "3", "2&", "1e", "4a", "1trip", "1let"; null off those. */
-function countOf(pos: number): string | null {
+export function countOf(pos: number): string | null {
   const beat = Math.floor(pos / TICKS_PER_BEAT) + 1;
   const syllable = ({ 0: '', 6: '&', 3: 'e', 9: 'a', 4: 'trip', 8: 'let' } as Record<number, string>)[pos % TICKS_PER_BEAT];
   return syllable === undefined ? null : `${beat}${syllable}`;
@@ -118,8 +130,8 @@ function accentNote(onsets: readonly Onset[], beats: number): string {
   return ', with accents';
 }
 
-/** One line in words: "8ths", "gallop", "2, 4", "custom, 16ths (11 notes)"; null when empty. */
-function describeLine(entries: readonly NoteEntry[], beats: number): string | null {
+/** One measure of a line in words: "8ths", "gallop", "2, 4", "custom, 16ths (11 notes)"; null when empty. */
+function describeMeasure(entries: readonly NoteEntry[], beats: number): string | null {
   const onsets = onsetsOf(entries);
   if (onsets.length === 0) return null;
   const end = beats * TICKS_PER_BEAT;
@@ -139,15 +151,26 @@ function describeLine(entries: readonly NoteEntry[], beats: number): string | nu
   return `custom, ${GRID_NAME[grid]} (${onsets.length} notes${accents ? ', with accents' : ''})`;
 }
 
+/** A line in words: once when every measure is the same, else measure by measure ("2, 4 / rest"); null when empty. */
+function describeLine(measures: readonly NoteEntry[][], beats: number): string | null {
+  const words = measures.map((entries) => describeMeasure(entries, beats));
+  if (words.every((w) => w === null)) return null;
+  return words.every((w) => w === words[0]) ? words[0] : words.map((w) => w ?? 'rest').join(' / ');
+}
+
 /**
  * A saved pattern in plain words, one line per drum in kit order ("Hi-hat 8ths", "Snare 2, 4",
- * "Kick 1, 3"); a snare-only pattern is just its description ("Gallop"). Text that can't be
- * read back is returned as is.
+ * "Kick 1, 3"); a snare-only pattern is just its description ("Gallop"). A pattern of several
+ * measures starts with their number. Text that can't be read back is returned as is.
  */
 export function describePattern(text: string): string[] {
   const parsed = parsePattern(text);
-  if (!parsed) return [text];
-  const { lines, beats } = parsed;
+  return parsed ? describeLines(parsed.lines, parsed.beats) : [text];
+}
+
+/** describePattern for notated lines. */
+export function describeLines(lines: KitLines, beats: number): string[] {
+  const length = lines.snare.length > 1 ? [`${lines.snare.length} measures`] : [];
   const described = DRUMS.flatMap((drum) => {
     const words = describeLine(lines[drum], beats);
     return words === null ? [] : [{ drum, words }];
@@ -155,7 +178,7 @@ export function describePattern(text: string): string[] {
   if (described.length === 0) return ['Rests only'];
   if (described.length === 1 && described[0].drum === 'snare') {
     const { words } = described[0];
-    return [words.charAt(0).toUpperCase() + words.slice(1)];
+    return [...length, words.charAt(0).toUpperCase() + words.slice(1)];
   }
-  return described.map(({ drum, words }) => `${DRUM_NAME[drum]} ${words}`);
+  return [...length, ...described.map(({ drum, words }) => `${DRUM_NAME[drum]} ${words}`)];
 }

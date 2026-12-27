@@ -1,6 +1,6 @@
 # Drum Practice (drum timing trainer)
 
-Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns with accents, timing and intensity scoring, charts, history with cloud sync.
+Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns of 1 to 4 measures with accents, timing and intensity scoring, charts, history with cloud sync.
 
 - Live: https://mrd9483.github.io/drum_practice/ (GitHub Pages, deployed by `.github/workflows/pages.yml` on push to `main`; `VITE_BASE=/drum_practice/` in `vite.config.ts`).
 - Checks: `npm run typecheck` (app + `tsconfig.node.json` for `api/` and `neon.ts`), `npm test`, `npm run build`.
@@ -9,7 +9,9 @@ Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns 
 
 - Project `drum-practice` (`twilight-sky-78285272`), region `aws-us-east-2`, branch `main`; services declared in `neon.ts`; linked via `.neon`.
 - Auth: Neon Managed Better Auth, GitHub OAuth only (email/password and shared Google are disabled). Trusted domain: `https://mrd9483.github.io`; localhost allowed.
-- API: Neon Function `api/index.ts` (Hono). Verifies the Neon Auth JWT, allows only user ids in `ALLOWED_USER_IDS` (403 otherwise), stores sessions in the `sessions` table and lesson plans in `plans` (`api/schema.sql`, apply with `npm run db:migrate`). The browser never talks to Postgres; no Data API.
+- API: Neon Function `api/index.ts` (Hono). Verifies the Neon Auth JWT, allows only user ids in `ALLOWED_USER_IDS` (403 otherwise), stores sessions in the `sessions` table and saved patterns in `patterns` (`api/schema.sql`, apply with `npm run db:migrate`). The browser never talks to Postgres; no Data API.
+- The `plans` table (lesson plans, removed in 5.0) is unused; its rows are kept on purpose.
+- CORS allows the origins in `neon.ts` plus `http://localhost` on any port (Vite moves to the next port when 5173 is taken).
 - Client: `src/cloud/` saves sessions locally first, queues them, uploads when signed in.
 
 ### Deploying the API
@@ -31,4 +33,9 @@ env -u ALLOWED_USER_IDS neon deploy --env .env.local
 - Web MIDI and the trigger box need Chrome / Edge; on Android, Chrome over https.
 - Trigger box (`src/trigger/`, UI in `src/ui/triggerPanel.ts`): the piezo Nano from `hardware/` over USB, input kind `trigger` with its own latency calibration. The app plays the metronome and the box's click stays off. `clock.ts` maps the box's hit times to `performance.now()`: it needs about 6 s of level lines to learn the clock rate and uses arrival times until then. The app reconnects on load, and only one program can hold the port: disconnect in the app before uploading firmware or using the trainer.
 - `public/trainer.html` is the standalone hardware tester (the box's own click and clock). Keep it; it speaks the same protocol as `src/trigger/protocol.ts`, so change both together with the firmware.
-- Trigger box connection (`transport.ts`): Web Serial on computers. Android usually has no serial port for the box, so there `usb.ts` drives its chip over WebUSB (`usbChips.ts`: FTDI FT232R, which the Nano in use has, and CH340), with Web Serial as the fallback. `wakeLock.ts` keeps the screen on during sessions, plans and calibration.
+- Trigger box connection (`transport.ts`): Web Serial on computers. Android usually has no serial port for the box, so there `usb.ts` drives its chip over WebUSB (`usbChips.ts`: FTDI FT232R, which the Nano in use has, and CH340), with Web Serial as the fallback. `wakeLock.ts` keeps the screen on during sessions and calibration.
+- Patterns: `KitLines` in `src/notation/pattern.ts` holds a list of measures per drum, all the same count. `SessionConfig.steps` covers the whole pattern, while hits, traces and the history report real measures and the step within one; look accents up with `isAccented`. In the history text, measures are separated by ` / `.
+- One drum is played at a time (`ConfigForm.drum`): only its line goes into the session config, the others are drawn as a guide, and `hitCounts` in `src/input.ts` decides which hits count. The engine, charts and history still handle several lines, because older sessions have them.
+- The input is chosen on Set up (`input` in `src/main.ts`, stored by `saveInput`; default trigger box on Android, MIDI kit elsewhere): only its hits count. `drumsFor` limits Tap / Space and the trigger box to the hi-hat line, labelled "Hi-hat / Tap"; only a MIDI kit plays snare and kick, which are hidden (notes kept) for the others. `accents` in a config or trace belong to the first line it has (snare, hi-hat, kick).
+- A pattern can only be played once it is saved as shown (`SavedPatterns.isSaved`, checked in `updateControls` and `arm`).
+- Sessions store the saved pattern's name (`patternName`), but bests and the tempo ladder still group by the notes (`pattern`); `patternNames` in `src/patterns.ts` finds the name to show for them.

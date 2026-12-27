@@ -1,20 +1,27 @@
 import { validateConfig, type SessionConfig, type Voice } from '../engine';
 import { gridShapeError, MAX_BEATS } from '../config';
 import {
-  canAppend,
+  changeAt,
   entryFor,
   fitEntries,
+  glyphOf,
+  itemAt,
+  lineHasNotes,
+  MAX_MEASURES,
+  onlyDrum,
   paddingFor,
-  PRESETS,
-  presetEntries,
-  STEP_SUBDIVISIONS,
-  toKitSteps,
+  sameLine,
   TICKS_PER_BEAT,
+  toKitSteps,
+  writeAt,
   type DurationId,
+  type KitLines,
   type NoteEntry,
 } from '../notation/pattern';
-import { StaffView, handsItemAt, lineStaffItems, mergedHandsItems, type HandsGrid, type StaffItem } from '../notation/staff';
-import { loadLine, loadPattern, saveLine, savePattern } from '../storage';
+import { countOf } from '../notation/describe';
+import { StaffView, editMeasure, type StaffPos } from '../notation/staff';
+import { DRUM_LABEL } from '../input';
+import { loadDrum, loadLines, saveDrum, saveLines } from '../storage';
 import { el } from './dom';
 
 function numberField(label: string, value: number, attrs: Record<string, string>) {
@@ -43,56 +50,59 @@ function glyphButton(glyph: string, label: string): HTMLButtonElement {
   );
 }
 
-/** The form's part of a practice setup: the number fields and every line of the pattern. */
-export interface FormSetup {
-  bpm: number;
+/** A pattern on its own: the drum to play, its meter and lines. */
+export interface PatternValue {
+  drum: Voice;
   beatsPerMeasure: number;
-  toleranceMs: number;
-  silenceMeasures: number;
-  snare: NoteEntry[];
-  hihat: NoteEntry[];
-  kick: NoteEntry[];
+  lines: KitLines;
 }
 
-const VOICE_LABEL: ReadonlyArray<readonly [Voice, string]> = [
-  ['hihat', 'Hi-hat'],
-  ['snare', 'Snare'],
-  ['kick', 'Kick pedal'],
-];
+const DRUM_ORDER: readonly Voice[] = ['hihat', 'snare', 'kick'];
+const NOTE_NAME: Readonly<Record<string, string>> = { w: 'whole', h: 'half', q: 'quarter', '8': '8th', '16': '16th' };
+const MAX_UNDO = 100;
 
-const LINE_HINT: Record<Voice, string> = {
-  snare: 'Add notes left to right. Click a note in the staff to cycle it: note → accented → rest → note.',
-  hihat: 'Hi-hat line (x noteheads). Add notes left to right; click a note to turn it into a rest and back.',
-  kick: 'Kick pedal line (stems down). Add notes left to right; click a note to turn it into a rest and back.',
-};
+/** The palette button that writes `e` (dots aside). */
+function durationOf(e: NoteEntry): DurationId {
+  const { code } = glyphOf(e);
+  return (e.tuplet ? `${code}t` : code) as DurationId;
+}
 
 /**
- * Session settings + notated one-measure pattern editor with a snare line and optional
- * hi-hat and kick lines. Emits every change with its validation error. Its parts are placed separately:
- * number fields, pattern editor, validation message, and a read-only copy of the staff (with
- * the playhead) for the play screen.
+ * Session settings + notated pattern editor: 1 to MAX_MEASURES measures, with a line per drum.
+ * The selected drum is the one being edited and played: only its line goes into the emitted
+ * config, and the other drums' notes are drawn as a guide. One note or rest is always selected; the palette writes over
+ * it. Emits every change with its validation error. Its parts are placed separately: number
+ * fields, pattern editor, validation message, and a read-only copy of the staff (with the
+ * playhead) for the play screen.
  */
 export class ConfigForm {
   readonly fields: HTMLElement;
   readonly editor: HTMLElement;
   readonly error = el('p', { class: 'form-error', role: 'alert' });
   private config: SessionConfig;
-  /** Entered notes per line (source of truth); shown fitted to `patternBeats` and padded with rests. */
-  private lines: Record<Voice, NoteEntry[]>;
-  /** The line the palette and staff clicks edit. */
-  private voice: Voice = 'snare';
+  /** Entered notes per line and measure (source of truth); shown fitted to `patternBeats` and padded with rests. */
+  private lines: KitLines;
+  private undoStack: PatternValue[] = [];
+  /** The drum being edited and played. */
+  private voice: Voice;
+  /** The drums the chosen input can play; the others are neither offered nor drawn, but keep their notes. */
+  private playable: readonly Voice[] = DRUM_ORDER;
+  /** The note or rest the palette acts on: always the start of an item of the edited line. */
+  private selected: StaffPos = { measure: 0, tick: 0 };
   /** Last valid beats-per-measure, which the pattern is laid out in. */
   private patternBeats: number;
-  private dotted = false;
-  private rest = false;
-  private accent = false;
+  /** Modifiers for the next note, chosen while a rest is selected. */
+  private armed = { dotted: false, rest: false, accent: false };
   private disabled = false;
   private readonly bpm;
   private readonly beats;
   private readonly tolerance;
   private readonly silence;
-  private readonly staff = new StaffView((tick) => this.toggleAt(tick));
-  private readonly previewStaff = new StaffView(() => {});
+  private readonly staff = new StaffView((pos, drum) => {
+    if (drum && drum !== this.voice) this.switchTo(drum, pos);
+    else this.select(pos);
+  });
+  private readonly previewStaff = new StaffView();
   private readonly voiceButtons = new Map<Voice, HTMLButtonElement>();
   private readonly durationButtons = new Map<DurationId, HTMLButtonElement>();
   private readonly dottedButton = glyphButton('\uECA5\uECB7', 'Dotted');
@@ -100,16 +110,19 @@ export class ConfigForm {
   private readonly accentButton = glyphButton('\uE4A0', 'Accent');
   private readonly undoButton = el('button', { type: 'button' }, 'Undo');
   private readonly clearButton = el('button', { type: 'button' }, 'Clear');
-  private readonly presets = el('select', { 'aria-label': 'Preset pattern' });
-  private readonly hint = el('p', { class: 'hint' });
+  private readonly measureButtons = el('div', { class: 'segmented', role: 'group', 'aria-label': 'Measure to edit' });
+  private readonly addMeasureButton = el('button', { type: 'button' }, '+ Add measure');
+  private readonly copyMeasureButton = el('button', { type: 'button', title: 'Add a copy of this measure after it' }, 'Duplicate');
+  private readonly removeMeasureButton = el('button', { type: 'button', title: 'Remove this measure from every drum' }, 'Remove');
+  private readonly hint = el('p', { class: 'hint', 'aria-live': 'polite' });
 
   constructor(
     initial: SessionConfig,
     private readonly onChange: (config: SessionConfig, error: string | null) => void,
   ) {
     this.config = { ...initial, steps: [...initial.steps] };
-    const beats = initial.beatsPerMeasure;
-    this.lines = { snare: loadPattern(initial), hihat: loadLine('hihat', beats), kick: loadLine('kick', beats) };
+    this.lines = loadLines(initial);
+    this.voice = loadDrum(this.lines);
     this.patternBeats = initial.beatsPerMeasure;
     this.bpm = numberField('BPM', initial.bpm, { min: '20', max: '400', step: '1' });
     this.beats = numberField('Beats / measure', initial.beatsPerMeasure, {
@@ -133,70 +146,73 @@ export class ConfigForm {
     );
     this.fields.addEventListener('input', () => this.readFields());
     this.fields.addEventListener('change', () => this.readFields());
-    this.previewStaff.setDisabled(true);
 
-    const voiceSwitch = el('div', { class: 'voice-switch', role: 'group', 'aria-label': 'Line to edit' });
-    for (const [voice, label] of VOICE_LABEL) {
-      const btn = el('button', { type: 'button' }, label);
-      btn.addEventListener('click', () => {
-        this.voice = voice;
-        if (voice !== 'snare') this.accent = false;
-        this.refresh();
-      });
+    const voiceSwitch = el('div', { class: 'segmented', role: 'group', 'aria-label': 'Drum to play' });
+    for (const voice of DRUM_ORDER) {
+      const btn = el('button', { type: 'button', class: `drum-${voice}` }, DRUM_LABEL[voice]);
+      btn.addEventListener('click', () => this.switchTo(voice));
       this.voiceButtons.set(voice, btn);
       voiceSwitch.append(btn);
     }
 
-    const durations = el('div', { class: 'palette-group', role: 'group', 'aria-label': 'Add note' });
+    const durations = el('div', { class: 'palette-group', role: 'group', 'aria-label': 'Note value' });
     for (const p of PALETTE) {
       const btn = glyphButton(p.glyph, p.label);
-      btn.addEventListener('click', () => this.append(p.id));
+      btn.addEventListener('click', () => this.write(p.id));
       this.durationButtons.set(p.id, btn);
       durations.append(btn);
     }
-    this.dottedButton.addEventListener('click', () => {
-      this.dotted = !this.dotted;
-      this.updatePalette();
+    this.dottedButton.addEventListener('click', () => this.toggleDotted());
+    this.restButton.addEventListener('click', () => this.toggleRest());
+    this.accentButton.addEventListener('click', () => this.toggleAccent());
+    this.undoButton.addEventListener('click', () => this.undo());
+    this.clearButton.addEventListener('click', () => {
+      this.selected = { measure: this.selected.measure, tick: 0 };
+      this.disarm();
+      this.editMeasure([]);
     });
-    this.restButton.addEventListener('click', () => {
-      this.rest = !this.rest;
-      if (this.rest) this.accent = false;
-      this.updatePalette();
+    this.addMeasureButton.addEventListener('click', () => this.insertMeasure(this.measureCount, () => []));
+    this.copyMeasureButton.addEventListener('click', () => {
+      const { measure } = this.selected;
+      this.insertMeasure(measure + 1, (voice) => [...this.lines[voice][measure]]);
     });
-    this.accentButton.addEventListener('click', () => {
-      this.accent = !this.accent;
-      if (this.accent) this.rest = false;
-      this.updatePalette();
+    this.removeMeasureButton.addEventListener('click', () => {
+      const { measure } = this.selected;
+      const without = (voice: Voice): NoteEntry[][] => this.lines[voice].filter((_, m) => m !== measure);
+      this.selected = { measure: Math.max(0, measure - 1), tick: 0 };
+      this.edit({ snare: without('snare'), hihat: without('hihat'), kick: without('kick') });
     });
-    this.undoButton.addEventListener('click', () => this.edit(this.shownEntries().slice(0, -1)));
-    this.clearButton.addEventListener('click', () => this.edit([]));
-    this.presets.append(
-      el('option', { value: '' }, 'Presets…'),
-      ...PRESETS.map((p) => el('option', { value: p.id }, p.label)),
-    );
-    this.presets.addEventListener('change', () => {
-      if (this.presets.value) {
-        const entries = presetEntries(this.presets.value, this.patternBeats);
-        // Only the snare line has accents.
-        this.edit(this.voice === 'snare' ? entries : entries.map(({ accent: _a, ...e }) => e));
-      }
-      this.presets.value = '';
-    });
+    this.staff.element.tabIndex = 0;
+    this.staff.element.addEventListener('keydown', (ev) => this.onKey(ev));
 
     this.editor = el(
       'div',
       { class: 'pattern-editor' },
-      voiceSwitch,
+      el(
+        'div',
+        { class: 'editor-bar' },
+        voiceSwitch,
+        el(
+          'div',
+          { class: 'measure-bar' },
+          el('span', { class: 'bar-label' }, 'Measure'),
+          this.measureButtons,
+          this.addMeasureButton,
+          this.copyMeasureButton,
+          this.removeMeasureButton,
+        ),
+      ),
+      this.staff.element,
+      this.hint,
       el(
         'div',
         { class: 'palette' },
         durations,
         el('div', { class: 'palette-group' }, this.dottedButton, this.accentButton, this.restButton),
-        el('div', { class: 'palette-group' }, this.undoButton, this.clearButton, this.presets),
+        el('div', { class: 'palette-group' }, this.undoButton, this.clearButton),
       ),
-      this.staff.element,
-      this.hint,
     );
+    this.selected = this.firstGap(0);
     this.refresh();
   }
 
@@ -215,31 +231,51 @@ export class ConfigForm {
     };
   }
 
-  /** The number fields and every line as entered (fitted to the measure). */
-  get setup(): FormSetup {
-    const c = this.config;
-    return {
-      bpm: c.bpm,
-      beatsPerMeasure: c.beatsPerMeasure,
-      toleranceMs: c.toleranceMs,
-      silenceMeasures: c.silenceMeasures,
-      snare: this.shownEntries('snare'),
-      hihat: this.shownEntries('hihat'),
-      kick: this.shownEntries('kick'),
-    };
+  /** The pattern as shown (fitted to the measure), e.g. to save it under a name. */
+  get pattern(): PatternValue {
+    return { drum: this.voice, beatsPerMeasure: this.patternBeats, lines: this.shownLines() };
   }
 
-  /** Replaces the fields and every line (e.g. a lesson plan step), saves them and emits. */
-  apply(setup: FormSetup): void {
-    this.bpm.input.value = String(setup.bpm);
-    this.beats.input.value = String(setup.beatsPerMeasure);
-    this.tolerance.input.value = String(setup.toleranceMs);
-    this.silence.input.value = String(setup.silenceMeasures);
-    this.lines = { snare: [...setup.snare], hihat: [...setup.hihat], kick: [...setup.kick] };
-    savePattern(this.lines.snare);
-    saveLine('hihat', this.lines.hihat);
-    saveLine('kick', this.lines.kick);
-    this.readFields(true);
+  /** The pattern including the notes of drums the input can't play, which aren't shown. */
+  get fullPattern(): PatternValue {
+    const line = (voice: Voice): NoteEntry[][] => this.lines[voice].map((_, m) => this.shown(m, voice));
+    return { ...this.pattern, lines: { snare: line('snare'), hihat: line('hihat'), kick: line('kick') } };
+  }
+
+  /** Whether the pattern as shown is `other`. */
+  matches(other: PatternValue): boolean {
+    const { drum, beatsPerMeasure, lines } = this.pattern;
+    return (
+      drum === other.drum &&
+      beatsPerMeasure === other.beatsPerMeasure &&
+      this.playable.every((d) => sameLine(lines[d], other.lines[d]))
+    );
+  }
+
+  /** The drum being played. */
+  get drum(): Voice {
+    return this.voice;
+  }
+
+  /** Limits which drums can be picked to those the input plays, moving off one it can't. */
+  setPlayable(drums: readonly Voice[]): void {
+    this.playable = drums;
+    if (drums.includes(this.voice)) this.refresh();
+    else this.switchTo(drums[0]);
+  }
+
+  /** Moves a snare-only pattern to the hi-hat / tap line, for players whose input can't play the snare. */
+  snareToTap(): void {
+    if (lineHasNotes(this.lines.hihat) || !lineHasNotes(this.lines.snare)) return;
+    this.lines = { ...this.lines, hihat: this.lines.snare, snare: this.lines.hihat };
+    saveLines(this.lines);
+    this.switchTo('hihat');
+  }
+
+  /** Replaces the pattern and its beats per measure, e.g. with a saved one. Can be undone. */
+  loadPattern(pattern: PatternValue): void {
+    this.pushUndo();
+    this.setPattern(pattern);
   }
 
   /** Current validation error, or null when the config can be used. */
@@ -248,7 +284,11 @@ export class ConfigForm {
     if ([c.bpm, c.beatsPerMeasure, c.toleranceMs, c.silenceMeasures].some(Number.isNaN)) {
       return 'Please fill in every field with a number.';
     }
-    return gridShapeError(c.beatsPerMeasure, c.subdivision) ?? validateConfig(c);
+    const shape = gridShapeError(c.beatsPerMeasure, c.subdivision);
+    if (shape === null && !lineHasNotes(this.shownLines()[this.voice])) {
+      return `Add at least one ${DRUM_LABEL[this.voice]} note${this.playable.length > 1 ? ', or pick another drum' : ''}.`;
+    }
+    return shape ?? validateConfig(c);
   }
 
   setDisabled(disabled: boolean): void {
@@ -260,11 +300,15 @@ export class ConfigForm {
     this.updatePalette();
   }
 
-  /** Highlights the notes sounding at `step` (in the emitted config's steps), or none. */
+  /** Highlights the notes sounding at `step` (counted from the start of the pattern), or none. */
   setPlayhead(step: number | null): void {
-    const tick = step === null ? null : step * (TICKS_PER_BEAT / this.config.subdivision);
-    this.staff.highlight(tick);
-    this.previewStaff.highlight(tick);
+    const size = this.patternBeats * this.config.subdivision;
+    const pos =
+      step === null
+        ? null
+        : { measure: Math.floor(step / size), tick: (step % size) * (TICKS_PER_BEAT / this.config.subdivision) };
+    this.staff.highlight(pos);
+    this.previewStaff.highlight(pos);
   }
 
   /** Emits the initial state so the caller can show errors / enable controls. */
@@ -274,142 +318,289 @@ export class ConfigForm {
     this.onChange(this.value, error);
   }
 
-  private shownEntries(voice: Voice = this.voice): NoteEntry[] {
-    return fitEntries(this.lines[voice], this.patternBeats);
+  private get measureCount(): number {
+    return this.lines.snare.length;
   }
 
-  private append(id: DurationId): void {
-    const shown = this.shownEntries();
-    const entry = entryFor(id, this.dotted, this.rest);
-    if (!entry || !canAppend(shown, this.patternBeats, entry)) return;
-    if (this.accent) entry.accent = true;
-    this.dotted = false;
-    this.rest = false;
-    this.accent = false;
-    this.edit([...shown, entry]);
+  /** One measure of the edited line, as shown. */
+  private shown(measure = this.selected.measure, voice = this.voice): NoteEntry[] {
+    return fitEntries(this.lines[voice][measure], this.patternBeats);
   }
 
-  /**
-   * Cycles the edited line's item sounding at `tick` (a staff click): snare note → accented
-   * → rest → note, hi-hat and kick note → rest → note. Padding rests become real entries first.
-   */
-  private toggleAt(tick: number): void {
-    const shown = this.shownEntries();
-    const items = [...shown, ...paddingFor(shown, this.patternBeats)];
-    let start = 0;
-    const index = items.findIndex((e) => {
-      const hit = tick >= start && tick < start + e.ticks;
-      start += e.ticks;
-      return hit;
-    });
-    if (index < 0) return;
-    const next = items.slice(0, Math.max(index + 1, shown.length));
-    const { accent, ...plain } = next[index];
-    next[index] =
-      plain.rest || this.voice !== 'snare'
-        ? { ...plain, rest: !plain.rest }
-        : accent
-          ? { ...plain, rest: true }
-          : { ...plain, accent: true };
-    this.edit(next);
+  private shownLines(): KitLines {
+    const line = (voice: Voice): NoteEntry[][] =>
+      this.lines[voice].map((_, m) => (this.playable.includes(voice) ? this.shown(m, voice) : []));
+    return { snare: line('snare'), hihat: line('hihat'), kick: line('kick') };
   }
 
-  private edit(entries: NoteEntry[]): void {
-    this.lines[this.voice] = entries;
-    if (this.voice === 'snare') savePattern(entries);
-    else saveLine(this.voice, entries);
+  private get selectedEntry(): NoteEntry {
+    const item = itemAt(this.shown(), this.patternBeats, this.selected.tick);
+    if (!item) throw new Error('Nothing at the selected position');
+    return item.entry;
+  }
+
+  /** First rest of the edited line from `measure` on, or the start of that measure when it has none. */
+  private firstGap(measure: number): StaffPos {
+    let tick = 0;
+    const entries = this.shown(measure);
+    for (const e of [...entries, ...paddingFor(entries, this.patternBeats)]) {
+      if (e.rest) return { measure, tick };
+      tick += e.ticks;
+    }
+    return { measure, tick: 0 };
+  }
+
+  private disarm(): void {
+    this.armed = { dotted: false, rest: false, accent: false };
+  }
+
+  /** Edits and plays another drum, selecting `pos` (default: its first gap in this measure). */
+  private switchTo(voice: Voice, pos?: StaffPos): void {
+    this.voice = voice;
+    this.selected = pos ?? this.firstGap(this.selected.measure);
+    this.disarm();
+    saveDrum(voice);
     this.refresh();
     this.emit();
   }
 
-  /** Staff items of one line as entered (see lineStaffItems). */
-  private lineItems(voice: Voice): StaffItem[] {
-    return lineStaffItems(this.shownEntries(voice), this.patternBeats, voice);
+  private select(pos: StaffPos): void {
+    this.selected = pos;
+    this.disarm();
+    this.staff.select(pos);
+    this.updatePalette();
+  }
+
+  /** What pressing a note value would write over the selection, or null if there is no such value. */
+  private entryToWrite(id: DurationId, dotted = this.armed.dotted): NoteEntry | null {
+    const entry = entryFor(id, dotted, this.armed.rest);
+    if (entry && !entry.rest && (this.armed.accent || this.selectedEntry.accent)) entry.accent = true;
+    return entry;
+  }
+
+  private writeResult(entry: NoteEntry | null) {
+    return entry && writeAt(this.shown(), this.patternBeats, this.selected.tick, entry);
   }
 
   /**
-   * The hands voice when the hi-hat line is shown: hi-hat and snare as one stems-up voice, as
-   * drum music writes them. For the preview, re-notated from the onsets of either line. For
-   * the editor (`editing` = the line being edited), laid out on equal slots that also cover
-   * every item of that line, rests included, so a note turned into a rest stays clickable.
+   * Writes a note value over the selection, then moves on only to free space: a rest right
+   * after it, or the next measure if that is still empty. So notes can be entered one after
+   * another, but a note the player didn't select is never the next to be replaced.
    */
-  private handsItems(grid: HandsGrid, editing: Voice | null = null): StaffItem[] {
-    const { subdivision, steps, hihatSteps } = grid;
-    const unit = TICKS_PER_BEAT / subdivision;
-    if (editing === 'snare' || editing === 'hihat') {
-      const shown = this.shownEntries(editing);
-      const ticks: number[] = [];
-      let pos = 0;
-      for (const e of [...shown, ...paddingFor(shown, this.patternBeats)]) {
-        ticks.push(pos);
-        pos += e.ticks;
-      }
-      steps.forEach((on, i) => (on || hihatSteps[i]) && ticks.push(i * unit));
-      const slotSub = STEP_SUBDIVISIONS.find((s) => ticks.every((t) => t % (TICKS_PER_BEAT / s) === 0));
-      // Equal slots need a single note value. A measure mixing triplets and 16ths can't have
-      // them, so the edited line is drawn alone, as typed, keeping every item clickable.
-      if (slotSub === undefined || slotSub > 6) return this.lineItems(editing);
-      const slot = TICKS_PER_BEAT / slotSub;
-      const tuplet = slotSub === 3 || slotSub === 6;
-      return Array.from({ length: (this.patternBeats * TICKS_PER_BEAT) / slot }, (_, i) =>
-        handsItemAt(grid, i * slot, tuplet ? { ticks: slot, rest: true, tuplet: true } : { ticks: slot, rest: true }),
-      );
+  private write(id: DurationId): void {
+    const entry = this.entryToWrite(id);
+    const result = this.writeResult(entry);
+    if (!entry || !result) return;
+    const { measure } = this.selected;
+    const next = result.start + entry.ticks;
+    this.selected = { measure, tick: result.start };
+    if (next < this.patternBeats * TICKS_PER_BEAT) {
+      if (itemAt(result.entries, this.patternBeats, next)?.entry.rest) this.selected = { measure, tick: next };
+    } else if (measure + 1 < this.measureCount && !lineHasNotes([this.shown(measure + 1)])) {
+      this.selected = { measure: measure + 1, tick: 0 };
     }
-    return mergedHandsItems(grid);
+    this.disarm();
+    this.editMeasure(result.entries, measure);
   }
 
-  /** Re-renders the staves and palette and re-derives the engine steps from every line. */
+  /** The selected note with its dot added or removed; null for rests and values without a dotted form. */
+  private redotted(): NoteEntry | null {
+    const e = this.selectedEntry;
+    if (e.rest || e.tuplet) return null;
+    const entry = entryFor(durationOf(e), glyphOf(e).dots === 0, false);
+    return entry && e.accent ? { ...entry, accent: true } : entry;
+  }
+
+  private toggleDotted(): void {
+    if (this.selectedEntry.rest) {
+      this.armed.dotted = !this.armed.dotted;
+      this.updatePalette();
+      return;
+    }
+    const result = this.writeResult(this.redotted());
+    if (result) this.editMeasure(result.entries);
+  }
+
+  /** A selected note becomes a rest; on a rest, the next value entered will be a rest. */
+  private toggleRest(): void {
+    if (this.selectedEntry.rest) {
+      this.armed.rest = !this.armed.rest;
+      if (this.armed.rest) this.armed.accent = false;
+      this.updatePalette();
+      return;
+    }
+    this.change(({ accent: _accent, ...e }) => ({ ...e, rest: true }));
+  }
+
+  private toggleAccent(): void {
+    if (this.selectedEntry.rest) {
+      this.armed.accent = !this.armed.accent;
+      if (this.armed.accent) this.armed.rest = false;
+      this.updatePalette();
+      return;
+    }
+    this.change(({ accent, ...e }) => (accent ? e : { ...e, accent: true }));
+  }
+
+  private change(change: (e: NoteEntry) => NoteEntry): void {
+    this.editMeasure(changeAt(this.shown(), this.patternBeats, this.selected.tick, change));
+  }
+
+  /** Arrow keys move the selection through the line; Delete turns the selected note into a rest. */
+  private onKey(ev: KeyboardEvent): void {
+    if (this.disabled) return;
+    if (ev.key === 'Delete' || ev.key === 'Backspace') {
+      if (!this.selectedEntry.rest) this.toggleRest();
+    } else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
+      const all: StaffPos[] = [];
+      this.lines[this.voice].forEach((_, measure) => {
+        const entries = this.shown(measure);
+        let tick = 0;
+        for (const e of [...entries, ...paddingFor(entries, this.patternBeats)]) {
+          all.push({ measure, tick });
+          tick += e.ticks;
+        }
+      });
+      const at = all.findIndex((p) => p.measure === this.selected.measure && p.tick === this.selected.tick);
+      const next = all[at + (ev.key === 'ArrowLeft' ? -1 : 1)];
+      if (next) this.select(next);
+    } else return;
+    ev.preventDefault();
+  }
+
+  private insertMeasure(at: number, entries: (voice: Voice) => NoteEntry[]): void {
+    if (this.measureCount >= MAX_MEASURES) return;
+    const line = (voice: Voice): NoteEntry[][] => this.lines[voice].toSpliced(at, 0, entries(voice));
+    this.selected = { measure: at, tick: 0 };
+    this.disarm();
+    this.edit({ snare: line('snare'), hihat: line('hihat'), kick: line('kick') });
+  }
+
+  private editMeasure(entries: NoteEntry[], measure = this.selected.measure): void {
+    this.edit({ ...this.lines, [this.voice]: this.lines[this.voice].with(measure, entries) });
+  }
+
+  private edit(lines: KitLines): void {
+    this.pushUndo();
+    this.lines = lines;
+    saveLines(lines);
+    this.refresh();
+    this.emit();
+  }
+
+  private pushUndo(): void {
+    this.undoStack = [...this.undoStack, { drum: this.voice, beatsPerMeasure: this.patternBeats, lines: this.lines }].slice(-MAX_UNDO);
+  }
+
+  private undo(): void {
+    const previous = this.undoStack.pop();
+    if (previous) this.setPattern(previous);
+  }
+
+  private setPattern({ drum, beatsPerMeasure, lines }: PatternValue): void {
+    this.voice = this.playable.includes(drum) ? drum : this.playable[0];
+    saveDrum(this.voice);
+    this.lines = lines;
+    saveLines(lines);
+    this.patternBeats = beatsPerMeasure;
+    this.beats.input.value = String(beatsPerMeasure);
+    this.selected = this.firstGap(Math.min(this.selected.measure, this.measureCount - 1));
+    this.disarm();
+    this.refresh();
+    this.readFields();
+  }
+
+  /** Re-renders the staves and palette and re-derives the engine steps from the played drum's line. */
   private refresh(): void {
     const beats = this.patternBeats;
-    const shown = { snare: this.shownEntries('snare'), hihat: this.shownEntries('hihat'), kick: this.shownEntries('kick') };
-    const grid = toKitSteps(shown, beats);
-    const hasHihat = grid.hihatSteps.some(Boolean);
-    const hasKick = grid.kickSteps.some(Boolean);
-    this.config.subdivision = grid.subdivision;
-    this.config.steps = grid.steps;
-    if (grid.accents.some(Boolean)) this.config.accents = grid.accents;
-    else delete this.config.accents;
-    if (hasHihat) this.config.hihatSteps = grid.hihatSteps;
-    else delete this.config.hihatSteps;
-    if (hasKick) this.config.kickSteps = grid.kickSteps;
-    else delete this.config.kickSteps;
+    const lines = this.shownLines();
+    const grid = toKitSteps(onlyDrum(lines, this.voice), beats);
+    const c = this.config;
+    c.subdivision = grid.subdivision;
+    c.steps = grid.steps;
+    if (this.measureCount > 1) c.measures = this.measureCount;
+    else delete c.measures;
+    if (grid.accents.some(Boolean)) c.accents = grid.accents;
+    else delete c.accents;
+    if (grid.hihatSteps.some(Boolean)) c.hihatSteps = grid.hihatSteps;
+    else delete c.hihatSteps;
+    if (grid.kickSteps.some(Boolean)) c.kickSteps = grid.kickSteps;
+    else delete c.kickSteps;
 
-    // A line shows while it has notes; the editor also shows the line being edited.
-    const kick = this.lineItems('kick');
-    const previewHands = hasHihat ? this.handsItems(grid) : this.lineItems('snare');
-    // Editing the hi-hat line shows the merged voice even before it has notes; editing the
-    // snare without a hi-hat line shows the snare as typed.
-    const editHands =
-      hasHihat || this.voice === 'hihat' ? this.handsItems(grid, this.voice) : this.lineItems('snare');
-    this.staff.render(editHands, hasKick || this.voice === 'kick' ? kick : null, beats, this.voice === 'kick' ? 'down' : 'up');
-    this.previewStaff.render(previewHands, hasKick ? kick : null, beats);
-    for (const [voice, btn] of this.voiceButtons) btn.setAttribute('aria-pressed', String(voice === this.voice));
-    this.hint.textContent = LINE_HINT[this.voice];
+    const { voice } = this;
+    const measures = lines.snare.map((snare, m) =>
+      editMeasure({ snare, hihat: lines.hihat[m], kick: lines.kick[m] }, beats, voice),
+    );
+    this.staff.render(measures, beats);
+    this.staff.select(this.selected);
+    this.previewStaff.render(measures, beats);
     this.updatePalette();
   }
 
   private updatePalette(): void {
-    const shown = this.shownEntries();
-    const fits = (id: DurationId, dotted: boolean): boolean => {
-      const e = entryFor(id, dotted, this.rest);
-      return e !== null && canAppend(shown, this.patternBeats, e);
-    };
-    if (this.dotted && !PALETTE.some((p) => fits(p.id, true))) this.dotted = false;
-    for (const [id, btn] of this.durationButtons) btn.disabled = this.disabled || !fits(id, this.dotted);
-    for (const btn of this.voiceButtons.values()) btn.disabled = this.disabled;
-    this.dottedButton.disabled = this.disabled || !PALETTE.some((p) => fits(p.id, true));
-    this.restButton.disabled = this.disabled;
-    this.accentButton.disabled = this.disabled || this.voice !== 'snare';
-    this.dottedButton.setAttribute('aria-pressed', String(this.dotted));
-    this.restButton.setAttribute('aria-pressed', String(this.rest));
-    this.accentButton.setAttribute('aria-pressed', String(this.accent));
-    this.undoButton.disabled = this.disabled || shown.length === 0;
-    this.clearButton.disabled = this.disabled || shown.length === 0;
-    this.presets.disabled = this.disabled;
+    const { disabled, armed } = this;
+    const entry = this.selectedEntry;
+    const fits = (e: NoteEntry | null): boolean => !disabled && this.writeResult(e) !== null;
+    if (armed.dotted && !PALETTE.some((p) => fits(this.entryToWrite(p.id, true)))) armed.dotted = false;
+    for (const [id, btn] of this.durationButtons) {
+      btn.disabled = !fits(this.entryToWrite(id));
+      btn.setAttribute('aria-pressed', String(!entry.rest && durationOf(entry) === id));
+    }
+    this.dottedButton.disabled = entry.rest
+      ? !PALETTE.some((p) => fits(this.entryToWrite(p.id, true)))
+      : !fits(this.redotted());
+    this.restButton.disabled = disabled;
+    this.accentButton.disabled = disabled;
+    this.dottedButton.setAttribute('aria-pressed', String(entry.rest ? armed.dotted : glyphOf(entry).dots > 0));
+    this.restButton.setAttribute('aria-pressed', String(armed.rest));
+    this.accentButton.setAttribute('aria-pressed', String(entry.rest ? armed.accent : entry.accent === true));
+    this.undoButton.disabled = disabled || this.undoStack.length === 0;
+    this.clearButton.disabled = disabled || !this.shown().some((e) => !e.rest);
+
+    for (const [voice, btn] of this.voiceButtons) {
+      btn.hidden = !this.playable.includes(voice);
+      btn.disabled = disabled;
+      btn.setAttribute('aria-pressed', String(voice === this.voice));
+    }
+    this.updateMeasures();
+    this.updateHint(entry);
   }
 
-  /** `relayout`: re-render even when the beat count is unchanged (both lines were replaced). */
-  private readFields(relayout = false): void {
+  private updateMeasures(): void {
+    const { measure } = this.selected;
+    if (this.measureButtons.childElementCount !== this.measureCount) {
+      this.measureButtons.replaceChildren(
+        ...this.lines.snare.map((_, m) => {
+          const btn = el('button', { type: 'button', 'aria-label': `Measure ${m + 1}` }, String(m + 1));
+          btn.addEventListener('click', () => this.select(this.firstGap(m)));
+          return btn;
+        }),
+      );
+    }
+    [...this.measureButtons.children].forEach((btn, m) => {
+      (btn as HTMLButtonElement).disabled = this.disabled;
+      btn.setAttribute('aria-pressed', String(m === measure));
+    });
+    const full = this.measureCount >= MAX_MEASURES;
+    this.addMeasureButton.disabled = this.disabled || full;
+    this.copyMeasureButton.disabled = this.disabled || full;
+    this.addMeasureButton.title = full ? `A pattern has at most ${MAX_MEASURES} measures` : 'Add an empty measure at the end';
+    this.removeMeasureButton.disabled = this.disabled || this.measureCount === 1;
+  }
+
+  private updateHint(entry: NoteEntry): void {
+    const { measure, tick } = this.selected;
+    const where = `${this.measureCount > 1 ? `Measure ${measure + 1}, beat` : 'Beat'} ${countOf(tick) ?? Math.floor(tick / TICKS_PER_BEAT) + 1}`;
+    if (entry.rest) {
+      this.hint.textContent = `${where} is empty. Pick a note value to add a note there, or click another note.`;
+      return;
+    }
+    const { code, dots } = glyphOf(entry);
+    const name = `${entry.accent ? 'accented ' : ''}${dots ? 'dotted ' : ''}${NOTE_NAME[code]}${entry.tuplet ? ' triplet' : ''} note`;
+    this.hint.textContent = `${where}: ${name}. Pick another value to replace it, or Rest to remove it.`;
+  }
+
+  private readFields(): void {
     const c = this.config;
     const beats = this.beats.input.valueAsNumber;
     c.bpm = this.bpm.input.valueAsNumber;
@@ -418,9 +609,11 @@ export class ConfigForm {
     c.beatsPerMeasure = beats;
     // An unusable beat count keeps the last pattern layout until it becomes valid again;
     // entries are only cut to the new measure once the user edits the pattern.
-    const resized = gridShapeError(beats, 1) === null && beats !== this.patternBeats;
-    if (resized) this.patternBeats = beats;
-    if (resized || relayout) this.refresh();
+    if (gridShapeError(beats, 1) === null && beats !== this.patternBeats) {
+      this.patternBeats = beats;
+      this.selected = this.firstGap(this.selected.measure);
+      this.refresh();
+    }
     this.emit();
   }
 }

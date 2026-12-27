@@ -1,10 +1,14 @@
 import { createAuthClient } from '@neon/auth';
 import { parseHistory, type HistoryEntry } from '../history';
-import type { LessonPlan } from '../plans';
+import type { SavedPattern } from '../patterns';
 import { readKey, writeKey } from '../storage';
 import { ApiError, CloudApi } from './api';
 
-export type SyncStatus = 'off' | 'signed-out' | 'syncing' | 'synced' | 'offline' | 'error';
+/**
+ * 'checking': looking for a saved sign-in on load. 'unreachable': a request got no answer (no
+ * connection, or the browser blocked it); it is retried on its own.
+ */
+export type SyncStatus = 'off' | 'checking' | 'signed-out' | 'syncing' | 'synced' | 'unreachable' | 'error';
 
 export interface SyncState {
   status: SyncStatus;
@@ -12,10 +16,11 @@ export interface SyncState {
   userName: string | null;
   /** Sessions saved on this device and not uploaded yet. */
   pending: number;
-  /** Shown for 'error'. */
+  /** Shown for 'unreachable' and 'error'. */
   message: string | null;
 }
 
+const RETRY_MS = 30_000;
 const PENDING_KEY = 'metro-practice.pending.v1';
 /** Most queued sessions kept while signed out; older ones stay in local history only. */
 const MAX_PENDING = 500;
@@ -48,6 +53,7 @@ export class CloudSync {
   private state: SyncState;
   private pending: HistoryEntry[];
   private running: Promise<void> | null = null;
+  private retryTimer: number | undefined;
   /** Sessions deleted on this page, kept out of a session list fetched before the delete landed. */
   private readonly deleted = new Set<string>();
 
@@ -60,8 +66,11 @@ export class CloudSync {
     this.auth = authUrl && apiUrl ? createAuthClient(authUrl) : null;
     this.api = apiUrl ? new CloudApi(apiUrl, () => this.bearer()) : null;
     this.pending = parseHistory(readKey(PENDING_KEY)).filter((e) => e.id);
-    this.state = { status: this.auth ? 'signed-out' : 'off', userName: null, pending: this.pending.length, message: null };
-    window.addEventListener('online', () => void this.sync());
+    this.state = { status: this.auth ? 'checking' : 'off', userName: null, pending: this.pending.length, message: null };
+    window.addEventListener('online', () => void this.retry());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && this.state.status === 'unreachable') void this.retry();
+    });
   }
 
   get current(): SyncState {
@@ -75,11 +84,22 @@ export class CloudSync {
   /** Restores the session (also after returning from GitHub) and syncs if signed in. */
   async start(): Promise<void> {
     if (!this.auth) return this.emit({});
-    const { data } = await this.auth.getSession();
-    const user = data?.user;
+    let user;
+    try {
+      const { data, error } = await this.auth.getSession();
+      if (error) throw new Error(error.message);
+      user = data?.user;
+    } catch (err) {
+      return this.unreachable(err);
+    }
     if (!user) return this.emit({ status: 'signed-out' });
     this.emit({ userName: user.name || user.email });
     await this.sync();
+  }
+
+  /** Tries again now: the sign-in check if that never got an answer, else the sync. */
+  retry(): Promise<void> {
+    return this.signedIn ? this.sync() : this.start();
   }
 
   async signIn(): Promise<void> {
@@ -126,24 +146,24 @@ export class CloudSync {
     this.savePending();
   }
 
-  /** The account's lesson plans, or null when signed out or the request failed. */
-  async fetchPlans(): Promise<LessonPlan[] | null> {
+  /** The account's saved patterns, or null when signed out or the request failed. */
+  async fetchPatterns(): Promise<SavedPattern[] | null> {
     if (!this.api || !this.signedIn) return null;
     try {
-      return await this.api.listPlans();
+      return await this.api.listPatterns();
     } catch {
       return null;
     }
   }
 
-  /** Uploads a lesson plan when signed in (no-op otherwise); throws when the upload fails. */
-  async putPlan(plan: LessonPlan): Promise<void> {
-    if (this.api && this.signedIn) await this.api.putPlan(plan);
+  /** Uploads a pattern when signed in (no-op otherwise); throws when the upload fails. */
+  async putPattern(pattern: SavedPattern): Promise<void> {
+    if (this.api && this.signedIn) await this.api.putPattern(pattern);
   }
 
-  /** Deletes a lesson plan from the account when signed in (no-op otherwise); throws when that fails. */
-  async deletePlan(id: string): Promise<void> {
-    if (this.api && this.signedIn) await this.api.deletePlan(id);
+  /** Deletes a pattern from the account when signed in (no-op otherwise); throws when that fails. */
+  async deletePattern(id: string): Promise<void> {
+    if (this.api && this.signedIn) await this.api.deletePattern(id);
   }
 
   /** Deletes every session in the account and the upload queue. */
@@ -193,15 +213,31 @@ export class CloudSync {
       } else if (err instanceof ApiError) {
         this.emit({ status: 'error', message: `Sync failed (${err.status}). It will retry with your next session.` });
       } else {
-        this.emit({ status: 'offline' });
+        this.unreachable(err);
       }
     }
   }
 
   /** The session's JWT; the SDK caches it until shortly before it expires, then fetches a new one. */
   private async bearer(): Promise<string | null> {
-    const { data } = (await this.auth?.getSession()) ?? {};
+    const { data, error } = (await this.auth?.getSession()) ?? {};
+    if (error) throw new Error(error.message);
     return data?.session?.token ?? null;
+  }
+
+  /** Reports that a request got no answer and schedules another try. */
+  private unreachable(err: unknown): void {
+    console.warn('Account not reachable', err);
+    this.emit({
+      status: 'unreachable',
+      message: navigator.onLine
+        ? `Can’t reach your account from ${window.location.origin}`
+        : 'No internet connection',
+    });
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = window.setTimeout(() => {
+      if (this.state.status === 'unreachable') void this.retry();
+    }, RETRY_MS);
   }
 
   private savePending(): void {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  sameLine,
   canAppend,
+  changeAt,
   entryFor,
   fitEntries,
   entryToken,
@@ -8,9 +10,12 @@ import {
   isValidEntryList,
   paddingFor,
   parseEntries,
+  parseKitLines,
   PRESETS,
   presetEntries,
+  toKitSteps,
   toSteps,
+  writeAt,
   type NoteEntry,
 } from './pattern';
 
@@ -158,5 +163,99 @@ describe('changing beats per measure', () => {
   it('builds presets for any measure, finishing a partial cell with quarters', () => {
     expect(presetEntries('syncopated', 3)).toEqual([n(6), n(12), n(6), n(12)]);
     expect(isValidEntryList(presetEntries('shuffle', 5), 5)).toBe(true);
+  });
+});
+
+describe('writeAt', () => {
+  it('turns one of two half notes into two quarters, leaving the other half alone', () => {
+    const first = writeAt([n(24), n(24)], 4, 0, n(12));
+    expect(first).toEqual({ entries: [n(12), n(12, true), n(24)], start: 0 });
+    expect(writeAt(first?.entries ?? [], 4, 12, n(12))?.entries).toEqual([n(12), n(12), n(24)]);
+    expect(writeAt([n(24), n(24)], 4, 24, n(12))?.entries).toEqual([n(24), n(12)]); // the freed time is implicit rests
+  });
+
+  it('covers what a longer value reaches and fills a half-covered note with rests', () => {
+    const quarters = presetEntries('quarters', 4);
+    expect(writeAt(quarters, 4, 12, n(24))?.entries).toEqual([n(12), n(24), n(12)]);
+    expect(writeAt(quarters, 4, 0, n(18))?.entries).toEqual([n(18), n(6, true), n(12), n(12)]);
+    expect(writeAt(quarters, 4, 36, n(24))).toBeNull(); // past the barline
+  });
+
+  it('writes into empty space, keeping the rests before it', () => {
+    expect(writeAt([], 4, 0, n(12))?.entries).toEqual([n(12)]);
+    expect(writeAt([n(12)], 4, 24, n(12))?.entries).toEqual([n(12), n(12, true), n(12)]);
+  });
+
+  it('replaces one note of a triplet with the same value, and the whole group with another', () => {
+    const triplets = [t(4), t(4), t(4), n(12)];
+    expect(writeAt(triplets, 2, 4, t(4, true))?.entries).toEqual([t(4), t(4, true), t(4), n(12)]);
+    expect(writeAt(triplets, 2, 8, n(6))).toEqual({ entries: [n(6), n(6, true), n(12)], start: 0 });
+    expect(writeAt([n(12), n(12)], 2, 0, t(4))?.entries).toEqual([t(4), t(4, true), t(4, true), n(12)]);
+    expect(writeAt([n(6), n(6)], 1, 6, t(4))).toBeNull(); // 8th triplets start on a beat
+  });
+
+  it('always yields a valid measure that keeps every note outside the written span', () => {
+    const values = (['w', 'h', 'q', '8', '16', '8t', '16t'] as const).flatMap((id) =>
+      [false, true].flatMap((dotted) => entryFor(id, dotted, false) ?? []),
+    );
+    const onsets = (entries: readonly NoteEntry[], beats: number): number[] =>
+      toKitSteps({ snare: [[...entries]], hihat: [[t(4), t(4), t(4), n(3), n(3)]], kick: [[]] }, beats).steps.flatMap((on, i) => (on ? [i] : []));
+    let written = 0;
+    for (const p of PRESETS) {
+      for (const beats of [2, 3, 4, 5]) {
+        const entries = presetEntries(p.id, beats);
+        for (let tick = 0; tick < beats * 12; tick++) {
+          for (const value of values) {
+            const out = writeAt(entries, beats, tick, value);
+            if (!out) continue;
+            written++;
+            const label = `${p.id} ${beats}/4 @${tick} ${JSON.stringify(value)}`;
+            expect(isValidEntryList(out.entries, beats), label).toBe(true);
+            const now = onsets(out.entries, beats);
+            expect(now, label).toContain(out.start);
+            // Notes before the write, and at least a beat past its end, are untouched.
+            const end = Math.ceil((out.start + (value.tuplet ? 3 : 1) * value.ticks) / 12) * 12;
+            const outside = (o: number): boolean => o < out.start || o >= end;
+            expect(now.filter(outside), label).toEqual(onsets(entries, beats).filter(outside));
+          }
+        }
+      }
+    }
+    expect(written).toBeGreaterThan(1000);
+  });
+
+  it('changes a note in place without moving anything', () => {
+    expect(changeAt([n(24), n(24)], 4, 24, (e) => ({ ...e, rest: true }))).toEqual([n(24), n(24, true)]);
+  });
+});
+
+describe('several measures', () => {
+  it('puts every measure of every line on one grid', () => {
+    const grid2 = toKitSteps({ snare: [[n(12)], [n(6), n(6)]], hihat: [[], []], kick: [[], [n(12, true), n(12)]] }, 2);
+    expect(grid2.subdivision).toBe(2);
+    expect(grid(grid2.steps)).toBe('x---' + 'xx--');
+    expect(grid(grid2.kickSteps)).toBe('----' + '--x-');
+  });
+
+  it('accepts stored lines of 1 to 4 measures, the same number on each line', () => {
+    const line = (count: number) => Array.from({ length: count }, () => [n(12)]);
+    const lines = (snare: number, kick = snare) => ({ snare: line(snare), hihat: line(snare), kick: line(kick) });
+    expect(parseKitLines(lines(4), 4)).toEqual(lines(4));
+    expect(parseKitLines(lines(5), 4)).toBeNull();
+    expect(parseKitLines(lines(0), 4)).toBeNull();
+    expect(parseKitLines(lines(2, 1), 4)).toBeNull();
+    expect(parseKitLines({ ...lines(1), snare: [[n(48)]] }, 3)).toBeNull();
+  });
+});
+
+describe('sameLine', () => {
+  const q = { ticks: 12, rest: false };
+  const rest = { ticks: 12, rest: true };
+  it('ignores rests that only complete a measure, and nothing else', () => {
+    expect(sameLine([[q, q]], [[q, q, rest, rest]])).toBe(true);
+    expect(sameLine([[]], [[rest]])).toBe(true);
+    expect(sameLine([[q, rest, q]], [[q, q]])).toBe(false);
+    expect(sameLine([[q]], [[{ ...q, accent: true }]])).toBe(false);
+    expect(sameLine([[q]], [[q], []])).toBe(false);
   });
 });

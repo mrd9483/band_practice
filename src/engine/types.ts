@@ -13,9 +13,11 @@ export interface SessionConfig {
   beatsPerMeasure: number;
   /** Steps per beat: integer 1..12 (4 = 16ths, 12 = mixed triplets/16ths). */
   subdivision: number;
-  /** Length beatsPerMeasure * subdivision, at least one true. */
+  /** Measures in the pattern before it repeats; absent = 1. */
+  measures?: number;
+  /** The whole pattern: length measures * beatsPerMeasure * subdivision, at least one true. */
   steps: boolean[];
-  /** Accented steps, same length as `steps`; absent when the pattern has no accents. Not used for timing. */
+  /** Accented steps of the first line there is (snare, hi-hat, kick), same length as `steps`; absent when the pattern has no accents. Not used for timing. */
   accents?: boolean[];
   /**
    * Hi-hat and kick lines on the same step grid as `steps` (the snare line); each absent when
@@ -40,7 +42,7 @@ export interface HitEvent {
   time: number;
   result: HitResult;
   deviationMs: number;
-  /** Matched expected note position. */
+  /** Matched expected note position: measure of the session, and step within that measure. */
   measure: number;
   step: number;
   /** Set only on the first hit of a first-hit-anchored session (deviation forced to 0, unscored). */

@@ -1,5 +1,5 @@
 import { parseHistory, type HistoryEntry } from '../history';
-import { parsePlans, type LessonPlan } from '../plans';
+import { parseSavedPatterns, type SavedPattern } from '../patterns';
 
 export class ApiError extends Error {
   constructor(
@@ -56,22 +56,22 @@ export class CloudApi {
     await this.request('sessions', { method: 'DELETE' });
   }
 
-  /** Every lesson plan of the user; malformed ones are dropped. */
-  async listPlans(): Promise<LessonPlan[]> {
-    return parsePlans(await (await this.request('plans')).text());
+  /** Every saved pattern of the user; malformed ones are dropped. */
+  async listPatterns(): Promise<SavedPattern[]> {
+    return parseSavedPatterns(await (await this.request('patterns')).text());
   }
 
-  /** Creates or replaces a plan; an older copy than the account's is ignored by the server. */
-  async putPlan(plan: LessonPlan): Promise<void> {
-    await this.request(`plans/${encodeURIComponent(plan.id)}`, {
+  /** Creates or replaces a pattern; an older copy than the account's is ignored by the server. */
+  async putPattern(pattern: SavedPattern): Promise<void> {
+    await this.request(`patterns/${encodeURIComponent(pattern.id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(plan),
+      body: JSON.stringify(pattern),
     });
   }
 
-  /** Deleting a plan the account doesn't have is a no-op. */
-  async deletePlan(id: string): Promise<void> {
-    await this.request(`plans/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  /** Deleting a pattern the account doesn't have is a no-op. */
+  async deletePattern(id: string): Promise<void> {
+    await this.request(`patterns/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }
 }

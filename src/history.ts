@@ -11,7 +11,7 @@ import {
   type SessionTrace,
   type TraceResult,
 } from './analysis';
-import { entryToken, fromSteps, TICKS_PER_BEAT } from './notation/pattern';
+import { entryToken, fromSteps, MAX_MEASURES, TICKS_PER_BEAT } from './notation/pattern';
 
 /** One-letter result codes keep stored per-hit data compact. */
 const RESULT_CODE = {
@@ -31,8 +31,10 @@ export interface StoredTrace {
   steps: number;
   hits: [number, number, number, ResultCode, number?][];
   missed: [number, number][];
-  /** Accented steps of the pattern; absent when it had none. */
+  /** Accented steps, counted from the start of the pattern; absent when it had none. */
   accents?: number[];
+  /** Measures `accents` covers; absent for one. */
+  accentMeasures?: number;
   /** Indices into `hits` of hi-hat / kick hits; absent when none (the rest are snare). */
   hihatHits?: number[];
   kickHits?: number[];
@@ -47,17 +49,6 @@ const VOICE_INDEX_KEYS: Record<ExtraVoice, { hits: 'hihatHits' | 'kickHits'; mis
 };
 const EXTRA_VOICES = Object.keys(VOICE_INDEX_KEYS) as ExtraVoice[];
 
-/** The lesson plan a session was played in. */
-export interface PlanTag {
-  id: string;
-  name: string;
-  /** One play-through of the plan; its sessions share it. */
-  run: string;
-  /** 0-based step index, of `steps`. */
-  step: number;
-  steps: number;
-}
-
 export interface HistoryEntry {
   /** Unique id (UUID) used to upload the session once; absent on entries saved before cloud sync. */
   id?: string;
@@ -66,6 +57,8 @@ export interface HistoryEntry {
   beatsPerMeasure: number;
   subdivision: number;
   pattern: string;
+  /** Name of the saved pattern it was played with, as it was then; absent before patterns had to be saved. */
+  patternName?: string;
   toleranceMs: number;
   endedEarly: boolean;
   totalExpected: number;
@@ -97,8 +90,6 @@ export interface HistoryEntry {
   evenness?: Partial<Record<Drum, number>>;
   /** Per-hit data; absent on old entries and stripped beyond the newest MAX_TRACED_HISTORY. */
   trace?: StoredTrace;
-  /** Set when the session was a step of a lesson plan. */
-  plan?: PlanTag;
 }
 
 export const MAX_HISTORY = 500;
@@ -142,19 +133,27 @@ export function patternString(steps: readonly boolean[], subdivision: number, ac
 /**
  * The pattern of a config as text: the snare line, then " | hi-hat …" and " | kick …" for
  * those lines, e.g. "2× qr q | hi-hat 4× 8 8 | kick 2× q qr". An empty snare line is left out.
+ * Several measures are separated by " / ", e.g. "4× q / 4× 8 8".
  */
 export function configPattern(
-  config: Pick<SessionConfig, 'steps' | 'subdivision' | 'accents' | 'hihatSteps' | 'kickSteps'>,
+  config: Pick<SessionConfig, 'measures' | 'steps' | 'subdivision' | 'accents' | 'hihatSteps' | 'kickSteps'>,
 ): string {
+  const line = (steps: readonly boolean[], accents?: readonly boolean[]): string => {
+    const size = steps.length / (config.measures ?? 1);
+    return Array.from({ length: config.measures ?? 1 }, (_, m) =>
+      patternString(steps.slice(m * size, (m + 1) * size), config.subdivision, accents?.slice(m * size, (m + 1) * size)),
+    ).join(' / ');
+  };
   const parts: string[] = [];
   if (config.steps.some(Boolean) || !(config.hihatSteps?.some(Boolean) || config.kickSteps?.some(Boolean))) {
-    parts.push(patternString(config.steps, config.subdivision, config.accents));
+    parts.push(line(config.steps, config.accents));
   }
+  const accentsLeft = (): boolean => parts.length === 0; // they belong to the first line
   for (const [name, steps] of [
     ['hi-hat', config.hihatSteps],
     ['kick', config.kickSteps],
   ] as const) {
-    if (steps?.some(Boolean)) parts.push(`${name} ${patternString(steps, config.subdivision)}`);
+    if (steps?.some(Boolean)) parts.push(`${name} ${line(steps, accentsLeft() ? config.accents : undefined)}`);
   }
   return parts.join(' | ');
 }
@@ -165,7 +164,7 @@ export function makeHistoryEntry(
   date: Date,
   endedEarly: boolean,
   applied: AppliedOffset,
-  extras: Pick<HistoryEntry, 'lengthLabel' | 'dropMeasure' | 'returnMeasure' | 'plan'> = {},
+  extras: Pick<HistoryEntry, 'patternName' | 'lengthLabel' | 'dropMeasure' | 'returnMeasure'> = {},
 ): HistoryEntry {
   const trace = traceFromSummary(summary, config);
   const intensity = analyzeKitIntensity(trace);
@@ -232,6 +231,7 @@ function encodeTrace(t: SessionTrace): StoredTrace {
     }),
     missed: t.missed.map((m) => [m.measure, m.step]),
     ...(t.accents ? { accents: t.accents.flatMap((on, step) => (on ? [step] : [])) } : {}),
+    ...(t.accents && t.accents.length > t.stepsPerMeasure ? { accentMeasures: t.accents.length / t.stepsPerMeasure } : {}),
     ...voiceIndices(t),
   };
 }
@@ -276,13 +276,16 @@ export function entryTrace(entry: HistoryEntry): SessionTrace | null {
       ...voiceAt(hitVoice, i),
     })),
     missed: t.missed.map(([measure, step], i) => ({ measure, step, ...voiceAt(missedVoice, i) })),
-    ...(t.accents ? { accents: Array.from({ length: t.steps }, (_, step) => t.accents?.includes(step) === true) } : {}),
+    ...(t.accents ? { accents: Array.from({ length: t.steps * (t.accentMeasures ?? 1) }, (_, step) => t.accents?.includes(step) === true) } : {}),
   };
 }
 
 function isNumberTuple(v: unknown, len: number): v is unknown[] {
   return Array.isArray(v) && v.length >= len && v.slice(0, len).every((n) => Number.isFinite(n));
 }
+
+const isIntegerIn = (v: unknown, min: number, max: number): boolean =>
+  Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
 function isStoredTrace(v: unknown): v is StoredTrace {
   if (typeof v !== 'object' || v === null) return false;
@@ -300,8 +303,10 @@ function isStoredTrace(v: unknown): v is StoredTrace {
     ) &&
     Array.isArray(t.missed) &&
     t.missed.every((m) => isNumberTuple(m, 2)) &&
+    (t.accentMeasures === undefined || isIntegerIn(t.accentMeasures, 2, MAX_MEASURES)) &&
     (t.accents === undefined ||
-      (Array.isArray(t.accents) && t.accents.every((s) => Number.isInteger(s) && s >= 0 && s < (t.steps as number)))) &&
+      (Array.isArray(t.accents) &&
+        t.accents.every((s) => isIntegerIn(s, 0, (t.steps as number) * ((t.accentMeasures as number | undefined) ?? 1) - 1)))) &&
     EXTRA_VOICES.every(
       (v) =>
         isIndexList(t[VOICE_INDEX_KEYS[v].hits], (t.hits as unknown[]).length) &&
@@ -315,24 +320,6 @@ function isIndexList(v: unknown, length: number): boolean {
   return (
     v === undefined ||
     (Array.isArray(v) && v.every((i, k) => Number.isInteger(i) && i >= 0 && i < length && (k === 0 || i > v[k - 1])))
-  );
-}
-
-function isPlanTag(v: unknown): v is PlanTag {
-  if (typeof v !== 'object' || v === null) return false;
-  const p = v as Record<string, unknown>;
-  return (
-    typeof p.id === 'string' &&
-    UUID.test(p.id) &&
-    typeof p.run === 'string' &&
-    UUID.test(p.run) &&
-    typeof p.name === 'string' &&
-    p.name.length <= 80 &&
-    Number.isInteger(p.steps) &&
-    (p.steps as number) >= 1 &&
-    Number.isInteger(p.step) &&
-    (p.step as number) >= 0 &&
-    (p.step as number) < (p.steps as number)
   );
 }
 
@@ -392,11 +379,6 @@ export function parseHistory(raw: string | null): HistoryEntry[] {
       return rest;
     })
     .map((e) => {
-      if (e.plan === undefined || isPlanTag(e.plan)) return e;
-      const { plan: _invalid, ...rest } = e;
-      return rest;
-    })
-    .map((e) => {
       // Older sessions stored one score, the snare line's; anything malformed is dropped.
       const { evennessPct: legacy, evenness: raw, ...rest } = e as HistoryEntry & { evennessPct?: unknown };
       const isPct = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 100;
@@ -407,6 +389,10 @@ export function parseHistory(raw: string | null): HistoryEntry[] {
         evenness.snare = legacy;
       }
       return Object.keys(evenness).length === 0 ? rest : { ...rest, evenness };
+    })
+    .map((e) => {
+      const { patternName: name, ...rest } = e;
+      return name === undefined || (typeof name === 'string' && name.trim() !== '') ? e : rest;
     })
     .map((e) => {
       const { lengthMeasures: length, lengthLabel: label, dropMeasure: drop, returnMeasure: back, ...rest } = e;

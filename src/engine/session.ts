@@ -7,9 +7,12 @@ export function validateConfig(c: SessionConfig): string | null {
   if (!Number.isInteger(c.subdivision) || c.subdivision < 1 || c.subdivision > 12) {
     return 'Subdivision must be a whole number of steps per beat from 1 to 12.';
   }
-  const expectedLen = c.beatsPerMeasure * c.subdivision;
+  if (c.measures !== undefined && (!Number.isInteger(c.measures) || c.measures < 1)) {
+    return 'Measures in the pattern must be a positive whole number.';
+  }
+  const expectedLen = c.beatsPerMeasure * c.subdivision * (c.measures ?? 1);
   if (!Array.isArray(c.steps) || c.steps.length !== expectedLen) {
-    return `Pattern must have exactly ${expectedLen} steps (beats per measure × subdivision).`;
+    return `Pattern must have exactly ${expectedLen} steps (measures × beats per measure × subdivision).`;
   }
   if (c.hihatSteps !== undefined && c.hihatSteps.length !== expectedLen) return 'The hi-hat line must match the pattern’s steps.';
   if (c.kickSteps !== undefined && c.kickSteps.length !== expectedLen) return 'The kick line must match the pattern’s steps.';
@@ -29,19 +32,23 @@ export function validateConfig(c: SessionConfig): string | null {
  * Pure timing/scoring state for one line of notes (see KitSession for hands + kick). All
  * times are caller-supplied milliseconds on a single clock (performance.now / MIDI timestamps).
  *
- * Expected notes are addressed by a global index k: measure = floor(k / n),
- * step = active[k % n], where n is the number of active steps per measure.
+ * The pattern may span several measures and repeats as a whole ("cycle"). Expected notes are
+ * addressed by a global index k: cycle = floor(k / n), step of the cycle = active[k % n], where
+ * n is the number of active steps per cycle. Reported positions are real measures (see posOf).
  */
 export class TimingSession {
   readonly stepMs: number;
   readonly measureMs: number;
 
+  private readonly stepsPerMeasure: number;
+  private readonly patternMeasures: number;
   private readonly toleranceMs: number;
   private readonly silenceMs: number;
-  /** Indices of active steps within a measure, ascending. */
+  /** Indices of active steps within a cycle, ascending. */
   private readonly active: number[];
   /** Fixed-length mode: number of expected notes (indices [0, lengthNotes)); null otherwise. */
   private readonly lengthNotes: number | null;
+  private readonly lengthMeasures: number | null;
 
   private origin: number | null = null;
   private lastHitTime = -Infinity;
@@ -59,14 +66,22 @@ export class TimingSession {
     if (err) throw new Error(`Invalid session config: ${err}`);
     if (!config.steps.some(Boolean)) throw new Error('Invalid session config: a line needs at least one note.');
     this.stepMs = 60000 / config.bpm / config.subdivision;
-    this.measureMs = this.stepMs * config.steps.length;
+    this.stepsPerMeasure = config.beatsPerMeasure * config.subdivision;
+    this.patternMeasures = config.measures ?? 1;
+    this.measureMs = this.stepMs * this.stepsPerMeasure;
     this.toleranceMs = config.toleranceMs;
-    this.silenceMs = config.silenceMeasures * this.measureMs;
+    // Never shorter than the pattern: a measure of rests in it isn't the player stopping.
+    this.silenceMs = Math.max(config.silenceMeasures, this.patternMeasures) * this.measureMs;
     this.active = [];
     config.steps.forEach((on, i) => {
       if (on) this.active.push(i);
     });
-    this.lengthNotes = config.lengthMeasures === undefined ? null : config.lengthMeasures * this.active.length;
+    this.lengthMeasures = config.lengthMeasures ?? null;
+    this.lengthNotes = this.lengthMeasures === null ? null : this.notesBefore(this.lengthMeasures);
+  }
+
+  private get cycleMs(): number {
+    return this.patternMeasures * this.measureMs;
   }
 
   get started(): boolean {
@@ -79,7 +94,7 @@ export class TimingSession {
 
   /** Measures up to and including the latest claimed note (0 before any): how far play has reached. */
   get measuresReached(): number {
-    return this.lastClaimed < 0 ? 0 : Math.floor(this.lastClaimed / this.active.length) + 1;
+    return this.lastClaimed < 0 ? 0 : this.posOf(this.lastClaimed).measure + 1;
   }
 
   /**
@@ -116,8 +131,7 @@ export class TimingSession {
         time: timeMs,
         result: 'perfect',
         deviationMs: 0,
-        measure: 0,
-        step: this.active[0],
+        ...this.posOf(0),
         anchor: true,
         ...vel,
       });
@@ -129,8 +143,7 @@ export class TimingSession {
     if (timeMs > this.lastHitTime) this.lastHitTime = timeMs;
 
     const deviationMs = timeMs - this.noteTime(k);
-    const n = this.active.length;
-    const pos = { measure: Math.floor(k / n), step: this.active[k % n] };
+    const pos = this.posOf(k);
 
     if (this.claimed.has(k)) {
       const ev: HitEvent = { time: timeMs, result: 'extra', deviationMs, ...pos, ...vel };
@@ -154,8 +167,7 @@ export class TimingSession {
    */
   missedSoFar(nowMs: number, scopeMeasures = 0): number {
     if (this.origin === null) return 0;
-    const n = this.active.length;
-    const scopeEnd = this.lengthNotes ?? Math.max(this.measuresReached, scopeMeasures) * n;
+    const scopeEnd = this.lengthNotes ?? this.notesBefore(Math.max(this.measuresReached, scopeMeasures));
     let k = this.missCursor;
     while (k < scopeEnd) {
       const t = this.noteTime(k);
@@ -205,21 +217,20 @@ export class TimingSession {
       }
     }
 
-    const n = this.active.length;
     // Fixed length counts the whole length once the grid exists (never-started sessions are empty).
     const measuresPlayed =
-      this.lengthNotes !== null
+      this.lengthMeasures !== null
         ? this.origin === null
           ? 0
-          : this.lengthNotes / n
+          : this.lengthMeasures
         : Math.max(this.measuresReached, measures ?? 0);
-    const totalExpected = measuresPlayed * n;
+    const totalExpected = this.notesBefore(measuresPlayed);
     // Every claimed note lies within the counted measures, so the rest are misses.
     const missed = totalExpected - (perfect + early + late);
     const pct = (c: number): number => (totalExpected === 0 ? 0 : Math.round((c / totalExpected) * 1000) / 10);
     const missedNotes: Summary['missedNotes'] = [];
     for (let k = 0; k < totalExpected; k++) {
-      if (!this.claimed.has(k)) missedNotes.push({ measure: Math.floor(k / n), step: this.active[k % n] });
+      if (!this.claimed.has(k)) missedNotes.push(this.posOf(k));
     }
 
     return {
@@ -244,22 +255,38 @@ export class TimingSession {
     return ev;
   }
 
-  /** Time of note k; k may be negative (notes of measures before the origin). */
+  /** Session measure and step within it of note k (k ≥ 0). */
+  private posOf(k: number): { measure: number; step: number } {
+    const n = this.active.length;
+    const step = this.active[k % n];
+    return {
+      measure: Math.floor(k / n) * this.patternMeasures + Math.floor(step / this.stepsPerMeasure),
+      step: step % this.stepsPerMeasure,
+    };
+  }
+
+  /** Number of notes in the first `measures` measures. */
+  private notesBefore(measures: number): number {
+    const end = (measures % this.patternMeasures) * this.stepsPerMeasure;
+    return Math.floor(measures / this.patternMeasures) * this.active.length + this.active.filter((s) => s < end).length;
+  }
+
+  /** Time of note k; k may be negative (notes of cycles before the origin). */
   private noteTime(k: number): number {
     const n = this.active.length;
-    const measure = Math.floor(k / n);
-    return (this.origin as number) + measure * this.measureMs + this.active[k - measure * n] * this.stepMs;
+    const cycle = Math.floor(k / n);
+    return (this.origin as number) + cycle * this.cycleMs + this.active[k - cycle * n] * this.stepMs;
   }
 
   /** Index of the expected note nearest to t (ties go to the earlier note); never negative. */
   private nearestIndex(t: number): number {
     const n = this.active.length;
-    const m = Math.floor((t - (this.origin as number)) / this.measureMs);
+    const c = Math.floor((t - (this.origin as number)) / this.cycleMs);
     let best = 0;
     let bestDist = Infinity;
-    // Candidates: the last note of the previous measure through the first note of the next.
-    const lo = Math.max(0, (m - 1) * n + n - 1);
-    const hi = Math.max(0, (m + 1) * n);
+    // Candidates: the last note of the previous cycle through the first note of the next.
+    const lo = Math.max(0, (c - 1) * n + n - 1);
+    const hi = Math.max(0, (c + 1) * n);
     for (let k = lo; k <= hi; k++) {
       const d = Math.abs(t - this.noteTime(k));
       if (d < bestDist) {

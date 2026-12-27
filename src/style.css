@@ -41,42 +41,51 @@ body { margin: 0; }
 }
 .tabs button:hover { color: var(--text); }
 .tabs button[aria-selected='true'] { background: var(--blue); color: #fff; }
-.settings-button { justify-self: end; display: inline-flex; align-items: center; gap: 8px; background: transparent; border-color: transparent; color: var(--muted); }
+.topbar-actions { justify-self: end; display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* Signed in: avatar with a status dot and the name. Signed out: a plain call to sign in. */
+.account-button { display: inline-flex; align-items: center; gap: 10px; padding: 4px 12px 4px 4px; border-radius: 999px; white-space: nowrap; }
+.account-button:disabled { opacity: 1; padding-left: 12px; color: var(--muted); font-size: 0.85rem; background: transparent; border-color: transparent; cursor: default; }
+.account-button.signed-out { padding: 8px 18px; background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 700; }
+.avatar { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--blue); color: #fff; font-weight: 700; }
+.sync-dot { position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--card-2); background: var(--extra); }
+.sync-dot.ok { background: #5fd38a; }
+.sync-dot.busy { background: var(--early); }
+.sync-dot.bad { background: var(--missed); }
+.account-text { display: grid; text-align: left; line-height: 1.2; }
+.account-text strong { font-size: 0.9rem; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; }
+.account-text small { color: var(--muted); font-size: 0.75rem; }
+.settings-button { display: inline-flex; align-items: center; gap: 8px; background: transparent; border-color: transparent; color: var(--muted); }
 .settings-button:hover { color: var(--text); background: var(--card); }
 @media (max-width: 640px) {
   .topbar { grid-template-columns: 1fr auto; }
   .tabs { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
   .tabs button { flex: 1; padding: 8px 10px; }
-  .settings-button span:last-child { display: none; }
+  .settings-button span:last-child, .account-text strong { display: none; }
 }
 
-/* Input setup hero: shown on every load until confirmed or closed. */
-.hero {
-  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px 40px; align-items: center;
-  padding: 32px 40px; border-radius: 20px; border: 1px solid #45838d;
-  background: linear-gradient(135deg, #2d6069 0%, #214a52 60%, #1d4046 100%);
-}
-.hero h2 { margin: 0 0 12px; font-size: clamp(1.8rem, 4vw, 2.6rem); line-height: 1.1; }
-.hero-text > p { margin: 0 0 20px; color: #c3dfe3; max-width: 52ch; line-height: 1.5; }
-.hero .field { max-width: 360px; color: #c3dfe3; }
-.hero .midi-message { margin: 10px 0 20px; color: #c3dfe3; }
-.hero .midi-message.warn { color: var(--accent); }
-.hero > .icon-button { position: absolute; top: 14px; right: 14px; }
+/* Input: what the player plays with, its setup, and a pad that lights up for every hit. */
+.input-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px 32px; align-items: start; }
+.input-card .hint { margin: 10px 0 0; }
+.midi-setup, .input-card .trigger-setup { margin-top: 14px; }
+.input-done { margin-top: 16px; }
+.midi-setup .field { max-width: 360px; }
+.midi-setup .midi-message { margin: 10px 0 14px; color: var(--muted); }
+.input-card .midi-message.warn, .play-keys.warn { color: var(--accent); }
 .input-pad {
-  width: 180px; aspect-ratio: 1; border-radius: 50%; display: grid; place-content: center; text-align: center; gap: 2px;
+  width: 120px; aspect-ratio: 1; padding: 0 10px; border-radius: 50%; display: grid; place-content: center; text-align: center; gap: 2px;
   background: radial-gradient(circle at 50% 40%, #35686f, #1b373d 70%); border: 3px solid #4d8c96;
-  box-shadow: inset 0 -6px 18px rgba(0, 0, 0, 0.35); color: #c3dfe3; font-size: 0.85rem;
+  box-shadow: inset 0 -6px 18px rgba(0, 0, 0, 0.35); color: #c3dfe3; font-size: 0.78rem;
   cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation;
 }
-.input-pad strong { font-size: 2.4rem; font-variant-numeric: tabular-nums; color: var(--text); min-height: 1.2em; line-height: 1.2; }
+.input-pad strong { font-size: 1.7rem; font-variant-numeric: tabular-nums; color: var(--text); min-height: 1.2em; line-height: 1.2; }
 .input-pad.heard { border-color: var(--sky); }
 .input-pad.hit { animation: pad-hit 260ms ease-out; }
 @keyframes pad-hit {
   from { transform: scale(0.94); box-shadow: 0 0 0 10px rgba(242, 139, 60, 0.45), inset 0 -6px 18px rgba(0, 0, 0, 0.35); border-color: var(--accent); }
 }
 @media (max-width: 700px) {
-  .hero { grid-template-columns: 1fr; padding: 24px; }
-  .input-pad { width: 130px; justify-self: center; grid-row: 1; }
+  .input-card { grid-template-columns: minmax(0, 1fr); }
+  .input-pad { justify-self: center; }
 }
 
 /* Settings dialog */
@@ -117,7 +126,6 @@ dialog.settings::backdrop { background: rgba(8, 18, 20, 0.65); }
 .play-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .setup-summary { margin: 0; color: var(--muted); }
 .setup-summary strong { color: var(--text); font-size: 1.1rem; }
-.panel-play > .notation { justify-self: center; max-height: 130px; }
 .panel-play > .form-error { margin: 0; text-align: center; }
 .play-actions { display: flex; justify-content: center; }
 .play-button { width: min(100%, 340px); height: 64px; font-size: 1.4rem; font-weight: 800; border-radius: 16px; letter-spacing: 0.02em; }
@@ -145,7 +153,8 @@ td.ladder-top { color: var(--perfect); font-weight: 600; }
 /* Form controls */
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: var(--muted); }
-.field.inline { flex-direction: row; align-items: center; gap: 8px; }
+.field.inline { flex-direction: row; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; max-width: 100%; }
+.field.inline select { max-width: min(100%, 420px); text-overflow: ellipsis; }
 input[type='number'], select {
   background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
   padding: 8px 10px; font: inherit; font-size: 1rem; min-width: 0;
@@ -311,15 +320,16 @@ button.ghost:hover:not(:disabled) { background: var(--card); }
 .stats dd { margin: 0; font-variant-numeric: tabular-nums; }
 
 /* Tables */
-.table-wrap { overflow-x: auto; }
+.table-wrap { position: relative; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
 th { color: var(--muted); font-weight: 500; }
 td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* Patterns with hi-hat and kick lines are long: one drum per row. */
-td.pattern { min-width: 9em; }
+td.pattern { min-width: 14em; max-width: 26em; white-space: normal; }
 .pattern-part { display: block; }
-.session-pattern { max-width: 440px; margin: 4px 0 20px; }
+td.pattern.named .pattern-part { color: var(--muted); font-size: 0.85em; }
+.session-pattern { max-width: 760px; margin: 4px 0 20px; }
 .session-pattern .hint { margin-top: 8px; }
 /* Table markers with a hover popup (also shown while the row has keyboard focus). The popup sits
    beside the marker, inside the row's height, so the scrolling table wrapper doesn't clip it. */
@@ -451,61 +461,64 @@ tr.selected td { background: var(--card-2); box-shadow: inset 0 -2px 0 var(--sky
 .palette-label { font-size: 0.7rem; color: var(--muted); }
 .palette-btn[aria-pressed='true'] { background: var(--sky); border-color: transparent; }
 .palette-btn[aria-pressed='true'] .glyph, .palette-btn[aria-pressed='true'] .palette-label { color: #10292c; }
+.notation-wrap { width: 100%; }
+.notation-wrap:focus-visible { outline: 2px solid var(--sky); outline-offset: 3px; border-radius: 10px; }
 .notation {
-  width: 100%; background: #f5f1e6; border-radius: 10px; cursor: pointer; overflow: hidden;
+  width: 100%; margin: 0 auto; background: #f5f1e6; border-radius: 10px; cursor: pointer; overflow: hidden;
 }
 .notation svg { display: block; width: 100%; height: auto; }
 .notation.disabled { cursor: default; }
 .notation .padded text { fill: #9a9a9a; }
-.notation .playhead text { fill: #e2701f; }
-.notation .playhead path { stroke: #e2701f; }
+.notation .playhead { fill: #f0b429; fill-opacity: 0.5; stroke: none; }
+/* Drums not being edited: just their noteheads. */
+.notation .heads-only :is(.vf-stem, .vf-flag) { display: none; }
 
-/* Lesson plans */
-.plan-body { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 12px; }
-.plan-body > .row.spread { margin-bottom: 0; }
-.plan-picker { gap: 4px; }
-.plan-picker select { max-width: 220px; }
-.plan-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-.plan-empty .hint { margin: 0; flex: 1 1 260px; }
-.plan-editor { display: grid; gap: 12px; }
-.plan-fields { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 12px; }
-.plan-card input[type='text'] {
-  background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
-  padding: 8px 10px; font: inherit; font-size: 1rem; min-width: 0;
+/* Pattern editor */
+.editor-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px 20px; margin-bottom: 14px; }
+.measure-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.measure-bar > button { padding: 6px 12px; font-size: 0.9rem; }
+.bar-label { color: var(--muted); font-size: 0.9rem; }
+.segmented { display: inline-flex; gap: 4px; padding: 3px; border-radius: 999px; background: var(--card-2); }
+.segmented button { border: 0; border-radius: 999px; padding: 6px 14px; background: transparent; color: var(--muted); font-weight: 600; }
+.segmented button[aria-pressed='true'] { background: var(--blue); color: #fff; }
+/* The drum buttons double as the staff's colour key (same colours as HEAD_COLOR in staff.ts). */
+.segmented .drum-hihat { --drum: #23863a; }
+.segmented .drum-snare { --drum: #1f5fcc; }
+.segmented .drum-kick { --drum: #cf2e2e; }
+.segmented [class^='drum-'] { display: inline-flex; align-items: center; gap: 8px; }
+.segmented [class^='drum-']::before { content: ''; width: 11px; height: 11px; border-radius: 50%; background: var(--drum); border: 1.5px solid rgba(255, 255, 255, 0.75); }
+.segmented [class^='drum-'][aria-pressed='true'] { background: var(--drum); }
+.pattern-editor .palette { margin: 0; }
+@media (max-width: 640px) {
+  /* The note values stay in reach while a pattern of several measures scrolls behind them. */
+  .pattern-editor .palette { position: sticky; bottom: 0; z-index: 10; margin: 0 -10px; padding: 8px 10px; gap: 6px; background: var(--card); border-top: 1px solid var(--border); }
+  .pattern-editor .palette-group:first-child { display: grid; grid-template-columns: repeat(7, 1fr); flex: 1 1 100%; }
+  .pattern-editor .palette-group:first-child .palette-label { display: none; }
+  .pattern-editor .palette-btn { min-width: 0; }
+  .pattern-editor .palette-group:not(:first-child) { flex: 1; flex-wrap: nowrap; }
+  .pattern-editor .palette-group > button:not(.palette-btn) { padding: 6px 10px; }
 }
-.plan-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 320px; overflow-y: auto; }
-.plan-step { display: flex; align-items: center; gap: 10px; padding: 2px 2px 2px 6px; border-radius: 8px; }
-.plan-step:hover, .plan-step:focus-within { background: var(--card-2); }
-.plan-step-num { min-width: 1.5em; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.plan-step-text { flex: 1; min-width: 0; font-size: 0.9rem; }
-.plan-step-actions { display: flex; }
-.plan-step .icon-button { width: 28px; height: 28px; opacity: 0.55; }
-.plan-step:hover .icon-button, .plan-step:focus-within .icon-button { opacity: 1; }
-.plan-step .icon-button:disabled { opacity: 0.2; }
-.plan-tempo summary { width: fit-content; cursor: pointer; color: var(--sky); font-size: 0.9rem; }
-.plan-tempo > .row { margin-top: 10px; align-items: flex-end; }
-.plan-tempo .field input { width: 96px; }
-.plan-tempo .hint { margin-bottom: 0; }
+.notation .selection { fill: #f28b3c; fill-opacity: 0.22; stroke: #d9701f; stroke-width: 1.5; }
+.saved-patterns h3 { margin: 0 0 10px; font-size: 0.95rem; color: var(--muted); font-weight: 600; }
 
-/* Plan runner (Play) */
-.plan-bar {
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px;
-  padding: 12px 16px; border-radius: 14px; background: var(--card-2); border: 1px solid var(--blue);
+/* Saved patterns */
+.saved-patterns { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); }
+.saved-body { border: 0; margin: 0; padding: 0; min-width: 0; }
+.saved-state { margin: 0 0 8px; }
+.saved-state.warn { color: var(--accent); }
+.saved-form { display: flex; gap: 8px; }
+.saved-form input {
+  flex: 1; min-width: 0; background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; font: inherit; font-size: 1rem;
 }
-.plan-bar p { margin: 0; }
-.plan-bar-title { font-weight: 700; }
-.plan-bar-detail { color: var(--muted); font-size: 0.9rem; }
-.plan-summary h3 { margin: 0 0 8px; font-size: 1.15rem; }
+.saved-form button { white-space: nowrap; }
+.saved-body .hint:empty { display: none; }
+.saved-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; max-height: 360px; overflow-y: auto; }
+.saved-list li { display: flex; align-items: center; gap: 4px; }
+.saved-load { flex: 1; min-width: 0; display: grid; gap: 2px; text-align: left; }
+.saved-load span { color: var(--muted); font-size: 0.85rem; }
 
-/* Kick line */
-.voice-switch { display: inline-flex; gap: 4px; padding: 3px; margin-bottom: 12px; border-radius: 999px; background: var(--card-2); }
-.voice-switch button { border: 0; border-radius: 999px; padding: 6px 16px; background: transparent; color: var(--muted); font-weight: 600; }
-.voice-switch button[aria-pressed='true'] { background: var(--blue); color: #fff; }
-.pads { display: flex; gap: 12px; }
-.pads .tap { flex: 3; }
-.pads .side-pad { flex: 1; min-width: 110px; letter-spacing: 0.12em; font-size: 1.3rem; }
-.side-pad:active { background: var(--accent); color: var(--accent-ink); }
-.pad-learn { margin: -6px 0 14px; color: #c3dfe3; font-size: 0.9rem; }
+.pad-learn { margin: 0 0 10px; color: var(--muted); font-size: 0.9rem; }
 .pad-learn button { padding: 4px 12px; }
 .kick-verdict { margin: 0; font-size: 1.15rem; }
 .kick-verdict.together strong { color: var(--perfect); }
@@ -514,11 +527,10 @@ tr.selected td { background: var(--card-2); box-shadow: inset 0 -2px 0 var(--sky
 .kick-summary { margin-top: 2px; }
 .swatch.kick-square { border-radius: 1px; background: var(--muted); }
 .swatch.hihat-diamond { border-radius: 1px; background: var(--muted); transform: rotate(45deg) scale(0.85); }
-.notation .kick.padded text, .notation .kick.padded path { fill: #b5b5b5; }
 
 /* Piezo trigger box */
-.trigger-setup { margin: 4px 0 18px; max-width: 480px; color: #c3dfe3; }
-.hero .trigger-setup .midi-message { margin: 10px 0 12px; }
+.trigger-setup { max-width: 480px; color: var(--muted); }
+.trigger-setup .midi-message { margin: 10px 0 12px; }
 .trigger-setup .midi-message:empty { display: none; }
 .trigger-setup a { color: var(--sky); }
 .trigger-note { margin: 8px 0; font-size: 0.85rem; line-height: 1.5; }

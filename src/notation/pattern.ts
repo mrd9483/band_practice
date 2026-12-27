@@ -1,5 +1,5 @@
 /**
- * One-measure rhythm as an ordered list of note/rest entries, measured in ticks
+ * One measure of rhythm as an ordered list of note/rest entries, measured in ticks
  * (quarter note = 12 ticks, so 8th = 6, 16th = 3, 8th-triplet = 4, 16th-triplet = 2).
  *
  * Invariants of a valid entry list (see `canAppend`):
@@ -18,6 +18,8 @@ export interface NoteEntry {
 }
 
 export const TICKS_PER_BEAT = 12;
+/** Most measures a pattern can have. */
+export const MAX_MEASURES = 4;
 
 /** Step resolutions the engine can be fed, smallest first. */
 export const STEP_SUBDIVISIONS: readonly number[] = [1, 2, 3, 4, 6, 12];
@@ -178,7 +180,7 @@ export function toSteps(
   entries: readonly NoteEntry[],
   beats: number,
 ): { subdivision: number; steps: boolean[]; accents: boolean[] } {
-  const { subdivision, steps, accents } = toKitSteps({ snare: entries, hihat: [], kick: [] }, beats);
+  const { subdivision, steps, accents } = toKitSteps({ snare: [[...entries]], hihat: [[]], kick: [[]] }, beats);
   return { subdivision, steps, accents };
 }
 
@@ -194,36 +196,149 @@ function onsetsOf(entries: readonly NoteEntry[], beats: number): Array<{ pos: nu
   return onsets;
 }
 
-/** The notated lines of a drum pattern: snare (the main line, with accents), hi-hat and kick. */
+/**
+ * The notated lines of a drum pattern: snare, hi-hat and kick.
+ * Each is a list of measures, and every line has the same number of them.
+ */
 export interface KitLines {
-  snare: readonly NoteEntry[];
-  hihat: readonly NoteEntry[];
-  kick: readonly NoteEntry[];
+  snare: NoteEntry[][];
+  hihat: NoteEntry[][];
+  kick: NoteEntry[][];
+}
+
+export const lineHasNotes = (line: readonly NoteEntry[][]): boolean => line.some((m) => m.some((e) => !e.rest));
+
+/** Whether two lines are written the same, measure by measure; rests that only fill up a measure's end don't matter. */
+export function sameLine(a: readonly NoteEntry[][], b: readonly NoteEntry[][]): boolean {
+  const written = (entries: readonly NoteEntry[]): string =>
+    entries
+      .slice(0, entries.findLastIndex((e) => !e.rest) + 1)
+      .map((e) => [e.ticks, e.rest, e.tuplet === true, !e.rest && e.accent === true].join())
+      .join(' ');
+  return a.length === b.length && a.every((m, i) => written(m) === written(b[i]));
+}
+
+/** The drum a pattern is for when it doesn't say: the snare, else the first with notes. */
+export const mainDrum = (lines: KitLines): keyof KitLines =>
+  (['snare', 'hihat', 'kick'] as const).find((d) => lineHasNotes(lines[d])) ?? 'snare';
+
+/** Just one drum's line; the others empty. */
+export function onlyDrum(lines: KitLines, drum: keyof KitLines): KitLines {
+  const line = (d: keyof KitLines): NoteEntry[][] => (d === drum ? lines[d] : lines[d].map(() => []));
+  return { snare: line('snare'), hihat: line('hihat'), kick: line('kick') };
 }
 
 /**
- * Like toSteps for every line on one shared grid: the smallest subdivision that fits the
- * onsets of all lines. `steps`/`accents` are the snare line's; hi-hat and kick accents are not used.
+ * Like toSteps for every line and measure on one shared grid: the smallest subdivision that
+ * fits all onsets. The grids cover the whole pattern, measure after measure. `steps`
+ * is the snare line; `accents` are the main drum's (see mainDrum).
  */
 export function toKitSteps(
   lines: KitLines,
   beats: number,
 ): { subdivision: number; steps: boolean[]; accents: boolean[]; hihatSteps: boolean[]; kickSteps: boolean[] } {
-  const snare = onsetsOf(lines.snare, beats);
-  const hihat = onsetsOf(lines.hihat, beats);
-  const kick = onsetsOf(lines.kick, beats);
+  const measures = lines.snare.length;
+  const lineOnsets = (line: readonly NoteEntry[][]) =>
+    line.flatMap((entries, m) =>
+      onsetsOf(entries, beats).map((o) => ({ ...o, pos: o.pos + m * beats * TICKS_PER_BEAT })),
+    );
+  const snare = lineOnsets(lines.snare);
+  const hihat = lineOnsets(lines.hihat);
+  const kick = lineOnsets(lines.kick);
   const all = [...snare, ...hihat, ...kick];
   const subdivision =
     STEP_SUBDIVISIONS.find((s) => all.every((o) => o.pos % (TICKS_PER_BEAT / s) === 0)) ?? TICKS_PER_BEAT;
   const unit = TICKS_PER_BEAT / subdivision;
+  const empty = (): boolean[] => new Array<boolean>(measures * beats * subdivision).fill(false);
   const grid = (onsets: ReadonlyArray<{ pos: number }>): boolean[] => {
-    const out = new Array<boolean>(beats * subdivision).fill(false);
+    const out = empty();
     for (const o of onsets) out[o.pos / unit] = true;
     return out;
   };
-  const accents = new Array<boolean>(beats * subdivision).fill(false);
-  for (const o of snare) accents[o.pos / unit] = o.accent;
+  const accents = empty();
+  for (const o of { snare, hihat, kick }[mainDrum(lines)]) accents[o.pos / unit] = o.accent;
   return { subdivision, steps: grid(snare), accents, hihatSteps: grid(hihat), kickSteps: grid(kick) };
+}
+
+/** An entry of a measure (or of the rests that complete it) and where it starts. */
+export interface MeasureItem {
+  entry: NoteEntry;
+  start: number;
+}
+
+function itemsOf(entries: readonly NoteEntry[], beats: number): MeasureItem[] {
+  let start = 0;
+  return [...entries, ...paddingFor(entries, beats)].map((entry) => {
+    const item = { entry, start };
+    start += entry.ticks;
+    return item;
+  });
+}
+
+const indexAt = (items: readonly MeasureItem[], tick: number): number =>
+  items.findIndex(({ entry, start }) => tick >= start && tick < start + entry.ticks);
+
+/** Index of the first item of the triplet group that `index` is in, or null outside one. */
+function groupStart(items: readonly MeasureItem[], index: number): number | null {
+  if (!items[index].entry.tuplet) return null;
+  let i = index;
+  while (items[i].start % (items[i].entry.ticks * 3) !== 0) i--;
+  return i;
+}
+
+/** The note or rest sounding at `tick` of a measure, including the rests that complete it. */
+export function itemAt(entries: readonly NoteEntry[], beats: number, tick: number): MeasureItem | null {
+  const items = itemsOf(entries, beats);
+  return items[indexAt(items, tick)] ?? null;
+}
+
+/** Changes the item at `tick` without moving anything (note ↔ rest, accent on or off). */
+export function changeAt(
+  entries: readonly NoteEntry[],
+  beats: number,
+  tick: number,
+  change: (e: NoteEntry) => NoteEntry,
+): NoteEntry[] {
+  const items = itemsOf(entries, beats);
+  const index = indexAt(items, tick);
+  return items.slice(0, Math.max(index + 1, entries.length)).map(({ entry }, i) => (i === index ? change(entry) : entry));
+}
+
+/**
+ * Writes `entry` over the item at `tick`. A longer value replaces what it covers; a shorter one
+ * leaves rests in the time it frees, so nothing after it moves. In a triplet group, the same
+ * triplet value replaces that one note and any other value replaces the whole group. Returns
+ * the new measure and the position written, or null when the value doesn't fit there (past the
+ * barline, or a triplet off its beat).
+ */
+export function writeAt(
+  entries: readonly NoteEntry[],
+  beats: number,
+  tick: number,
+  entry: NoteEntry,
+): { entries: NoteEntry[]; start: number } | null {
+  const items = itemsOf(entries, beats);
+  const index = indexAt(items, tick);
+  if (index < 0) return null;
+  const group = groupStart(items, index);
+  if (entry.tuplet && group !== null && items[index].entry.ticks === entry.ticks) {
+    return { entries: changeAt(entries, beats, tick, () => entry), start: items[index].start };
+  }
+  const first = group ?? index;
+  const { start } = items[first];
+  const span = entry.tuplet ? entry.ticks * 3 : entry.ticks;
+  if (start + span > beats * TICKS_PER_BEAT || (entry.tuplet && start % span !== 0)) return null;
+  const written = [...items.slice(0, first).map((i) => i.entry), entry];
+  if (entry.tuplet) for (let i = 0; i < 2; i++) written.push({ ticks: entry.ticks, rest: true, tuplet: true });
+  // The first item left whole; a triplet group is kept or dropped as one.
+  let next = first;
+  while (next < items.length && items[next].start < start + span) {
+    next = items[next].entry.tuplet ? (groupStart(items, next) as number) + 3 : next + 1;
+  }
+  if (next < entries.length) {
+    written.push(...restsBetween(start + span, items[next].start), ...entries.slice(next));
+  }
+  return { entries: written, start };
 }
 
 /** Rests filling [from, to), largest aligned plain value first. */
@@ -292,6 +407,23 @@ export function parseEntries(data: unknown): NoteEntry[] | null {
   return out;
 }
 
+/**
+ * Validates stored lines: 1..MAX_MEASURES measures, the same number on every line, each measure
+ * a valid entry list of at most `beats` beats. Null if malformed.
+ */
+export function parseKitLines(data: unknown, beats: number): KitLines | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const d = data as Record<string, unknown>;
+  const line = (raw: unknown): NoteEntry[][] | null => {
+    if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_MEASURES) return null;
+    const measures = raw.map(parseEntries);
+    return measures.every((m): m is NoteEntry[] => m !== null && isValidEntryList(m, beats)) ? measures : null;
+  };
+  const [snare, hihat, kick] = [line(d.snare), line(d.hihat), line(d.kick)];
+  if (!snare || !hihat || !kick || hihat.length !== snare.length || kick.length !== snare.length) return null;
+  return { snare, hihat, kick };
+}
+
 const n = (ticks: number, rest = false): NoteEntry => ({ ticks, rest });
 const t = (ticks: number, rest = false): NoteEntry => ({ ticks, rest, tuplet: true });
 const a = (ticks: number): NoteEntry => ({ ticks, rest: false, accent: true });
@@ -305,6 +437,7 @@ function repeatCell(cell: readonly NoteEntry[], beats: number): NoteEntry[] {
   return out;
 }
 
+/** Common rhythms, used to name patterns in the history. */
 export const PRESETS: ReadonlyArray<{ id: string; label: string; cell: readonly NoteEntry[] }> = [
   { id: 'quarters', label: 'Quarter notes', cell: [n(12)] },
   { id: 'eighths', label: '8th notes', cell: [n(6), n(6)] },

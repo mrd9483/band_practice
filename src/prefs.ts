@@ -1,4 +1,5 @@
 import { DEFAULT_VOICE, isVoiceId, type VoiceId } from './sounds';
+import { INPUT_KINDS, type InputKind } from './input';
 import { readKey, writeKey } from './storage';
 
 /** Count-in lengths offered in the Session card; 0 = off (first hit sets the grid). */
@@ -60,9 +61,9 @@ export function parseLength(raw: string | null): number {
   return raw !== null && LENGTH_OPTIONS.some((o) => o.seconds === n) ? n : 0;
 }
 
-/** Whole measures closest to `seconds`, at least one. */
-export const measuresForSeconds = (seconds: number, measureMs: number): number =>
-  Math.max(1, Math.round((seconds * 1000) / measureMs));
+/** Measures closest to `seconds` that end with a `patternMeasures` long pattern, playing it at least once. */
+export const measuresForSeconds = (seconds: number, measureMs: number, patternMeasures = 1): number =>
+  Math.max(1, Math.round((seconds * 1000) / (measureMs * patternMeasures))) * patternMeasures;
 
 export const loadCountIn = (): number => parseCountIn(readKey(COUNT_IN_KEY));
 export const saveCountIn = (measures: number): void => writeKey(COUNT_IN_KEY, String(measures));
@@ -83,3 +84,13 @@ const TRIGGER_KEY = 'metro-practice.trigger.v1';
 /** Whether to reconnect to the piezo trigger box on load. Its settings live in the box. */
 export const loadTriggerEnabled = (): boolean => readKey(TRIGGER_KEY) === '1';
 export const saveTriggerEnabled = (on: boolean): void => writeKey(TRIGGER_KEY, on ? '1' : '0');
+
+const INPUT_KEY = 'metro-practice.input.v1';
+/** What the player plays with; null until it has been chosen. */
+export const loadInput = (): InputKind | null => INPUT_KINDS.find((k) => k === readKey(INPUT_KEY)) ?? null;
+export const saveInput = (kind: InputKind): void => writeKey(INPUT_KEY, kind);
+
+const INPUT_CARD_KEY = 'metro-practice.input-card-hidden.v1';
+/** Whether the player closed the Input card for good; Settings brings it back. */
+export const loadInputCardHidden = (): boolean => readKey(INPUT_CARD_KEY) === '1';
+export const saveInputCardHidden = (): void => writeKey(INPUT_CARD_KEY, '1');

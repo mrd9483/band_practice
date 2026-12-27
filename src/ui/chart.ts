@@ -303,16 +303,16 @@ export function intensityChart(
   }
   // The legend toggles `hide-i-…` classes on this wrapper (the timing chart's legend uses its own keys).
   const wrap = el('div', { class: 'chart-wrap intensity' }, root);
-  const accents = analyses.snare?.accents && analyses.snare.others;
+  const accentDrum = drums.find((d) => analyses[d]?.accents && analyses[d]?.others);
   wrap.append(
     toggleLegend(wrap, [
-      ...(kit || accents
+      ...(kit || accentDrum
         ? [
             {
               label: 'Drums',
               series: [
                 ...(kit ? drums.map((d) => ({ key: `i-${d}`, swatch: DRUM_SHAPE[d], label: DRUM_NAME[d] })) : []),
-                ...(accents ? [{ key: 'i-accent', swatch: 'accent-tri', label: 'Snare accent' }] : []),
+                ...(accentDrum ? [{ key: 'i-accent', swatch: 'accent-tri', label: `${DRUM_NAME[accentDrum]} accent` }] : []),
               ],
             },
           ]

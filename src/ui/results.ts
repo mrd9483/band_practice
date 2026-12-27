@@ -21,8 +21,7 @@ import type { Summary } from '../engine';
 import { entryOffset, entryTrace, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent, formatSignedMs } from '../format';
 import { describePattern, parsePattern } from '../notation/describe';
-import { toKitSteps } from '../notation/pattern';
-import { StaffView, lineStaffItems, mergedHandsItems } from '../notation/staff';
+import { StaffView, kitMeasures } from '../notation/staff';
 import { chartLegend, deviationChart, intensityChart, measureStrip } from './chart';
 import { el } from './dom';
 
@@ -63,12 +62,12 @@ export function renderResultSummary(counts: ResultCounts, endedEarly: boolean, k
   );
 }
 
-/** Results card for a saved session; the timing chart appears only if per-hit data was kept. */
-export function renderHistoryResults(entry: HistoryEntry): HTMLElement {
+/** Results card for a saved session, headed with its pattern's name if it has one; the timing chart appears only if per-hit data was kept. */
+export function renderHistoryResults(entry: HistoryEntry, name: string | undefined): HTMLElement {
   const date = historyDate.format(new Date(entry.date));
   const applied = entryOffset(entry);
   return resultsCard(
-    `Session from ${date} — ${entry.bpm} BPM` +
+    `${name === undefined ? 'Session' : `“${name}”`} from ${date} — ${entry.bpm} BPM` +
       `${entry.lengthLabel ? `, ${entry.lengthLabel}` : ''}${entry.endedEarly ? ' (stopped)' : ''}`,
     applied ? formatAppliedOffset(applied) : 'not recorded',
     entry,
@@ -83,15 +82,8 @@ function patternBlock(entry: HistoryEntry): HTMLElement {
   const words = el('p', { class: 'hint' }, describePattern(entry.pattern).join(' · '));
   const parsed = parsePattern(entry.pattern);
   if (!parsed) return el('div', { class: 'session-pattern' }, words);
-  const { lines, beats } = parsed;
-  const grid = toKitSteps(lines, beats);
-  const staff = new StaffView(() => {});
-  staff.setDisabled(true);
-  staff.render(
-    grid.hihatSteps.some(Boolean) ? mergedHandsItems(grid) : lineStaffItems(lines.snare, beats, 'snare'),
-    grid.kickSteps.some(Boolean) ? lineStaffItems(lines.kick, beats, 'kick') : null,
-    beats,
-  );
+  const staff = new StaffView();
+  staff.render(kitMeasures(parsed.lines, parsed.beats), parsed.beats);
   return el('div', { class: 'session-pattern' }, staff.element, words);
 }
 
@@ -279,7 +271,7 @@ function intensitySection(
   });
   const notes = [
     ...(kit ? ['Each drum is measured against its own average.'] : []),
-    ...(analyses.snare?.accents && analyses.snare.others ? ['Accents and other notes are each measured against their own average.'] : []),
+    ...(drums.some((d) => analyses[d]?.accents && analyses[d]?.others) ? ['Accents and other notes are each measured against their own average.'] : []),
   ];
   return [
     el('h4', { class: 'intensity-heading' }, 'Hit intensity'),

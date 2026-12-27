@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { defaultConfig, defaultSteps, parseStoredConfig, parseStoredPattern } from './config';
+import { defaultConfig, defaultSteps, parseStoredConfig, parseStoredLines, parseStoredPattern } from './config';
+import { measuresForSeconds } from './prefs';
 import { defaultEntries, presetEntries } from './notation/pattern';
 
 const pat = (s: string): boolean[] => [...s].map((c) => c === 'x');
@@ -71,5 +72,23 @@ describe('parseStoredPattern', () => {
   it('prefers the stored pattern, fitted to the configured measure', () => {
     const gallop = JSON.stringify(presetEntries('gallop', 4));
     expect(parseStoredPattern(gallop, config(2, 1, 'xx'))).toEqual(presetEntries('gallop', 2));
+  });
+});
+
+describe('parseStoredLines', () => {
+  it('reads a stored pattern of several measures and rejects anything malformed', () => {
+    const lines = { snare: [defaultEntries(4), []], hihat: [[], []], kick: [[], []] };
+    expect(parseStoredLines(JSON.stringify(lines))).toEqual(lines);
+    expect(parseStoredLines(JSON.stringify({ ...lines, kick: [[]] }))).toBeNull();
+    expect(parseStoredLines('[{')).toBeNull();
+    expect(parseStoredLines(null)).toBeNull();
+  });
+});
+
+describe('measuresForSeconds', () => {
+  it('ends with the pattern, playing it at least once', () => {
+    expect(measuresForSeconds(30, 2000)).toBe(15);
+    expect(measuresForSeconds(30, 2000, 4)).toBe(16);
+    expect(measuresForSeconds(1, 2000, 3)).toBe(3);
   });
 });

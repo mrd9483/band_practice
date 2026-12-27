@@ -1,6 +1,6 @@
 import './style.css';
 import { KitSession, type HitEvent, type SessionConfig, type Voice } from './engine';
-import { compareKick, traceFromSummary } from './analysis';
+import { compareKick, isAccented, traceFromSummary } from './analysis';
 import { CloudSync, mergeHistories, type SyncState } from './cloud/sync';
 import {
   addHistoryEntry,
@@ -14,7 +14,7 @@ import { groupKey, personalBests, sessionGroups, tempoLadder } from './progress'
 import { describePattern } from './notation/describe';
 import { dominantKind, loadOffsets, type AppliedOffset, type InputOffsets } from './calibration';
 import { formatAppliedOffset, formatClock } from './format';
-import { attachKeyboard, attachTapButton, INPUT_KINDS, type InputKind } from './input';
+import { attachKeyboard, attachTapButton, DRUM_LABEL, drumsFor, hitCounts, INPUT_KINDS, INPUT_LABEL, type InputKind } from './input';
 import { buildClickPlan, FADE_MEASURES, Metronome, RETURN_MEASURES, returnMeasureFor } from './metronome';
 import {
   COUNT_IN_OPTIONS,
@@ -22,6 +22,8 @@ import {
   loadCountIn,
   DEFAULT_PAD_NOTES,
   loadDropOut,
+  loadInput,
+  loadInputCardHidden,
   loadPadNotes,
   loadLength,
   loadMetronome,
@@ -30,6 +32,8 @@ import {
   measuresForSeconds,
   saveCountIn,
   saveDropOut,
+  saveInput,
+  saveInputCardHidden,
   savePadNotes,
   saveLength,
   saveMetronome,
@@ -47,11 +51,11 @@ import { renderHistory } from './ui/historyTable';
 import { renderBests, renderLadder } from './ui/progressViews';
 import { LiveView, type LiveCounts } from './ui/live';
 import { renderHistoryResults, renderResultSummary } from './ui/results';
-import { PlanEditor } from './ui/planEditor';
-import { PlanRunner } from './ui/planRunner';
+import { SavedPatterns } from './ui/savedPatterns';
 import { TriggerPanel } from './ui/triggerPanel';
-import { PlanStore } from './planStore';
-import type { SetupSnapshot } from './plans';
+import { PatternStore } from './patternStore';
+import { patternNames } from './patterns';
+import { isAndroid } from './trigger/transport';
 import { keepAwake } from './wakeLock';
 
 // ---------- Controls ----------
@@ -85,6 +89,11 @@ function closeButton(label: string): HTMLButtonElement {
   return button;
 }
 
+// Input: what the player plays with. Until chosen: the trigger box on a phone, a MIDI kit on a computer.
+let input: InputKind = loadInput() ?? (isAndroid() ? 'trigger' : 'midi');
+const inputButtons = new Map<InputKind, HTMLButtonElement>();
+const inputHint = el('p', { class: 'hint' });
+
 // Input (MIDI) setup
 const midiMessage = el('p', { class: 'midi-message' });
 const midiSelect = el('select', { 'aria-label': 'MIDI input' });
@@ -111,7 +120,6 @@ const trigger = new TriggerPanel({
   onHit: handleHit,
   onChange: (on) => {
     triggerOn = on;
-    updateInputSummary();
     updateSetupSummary();
   },
   saveEnabled: saveTriggerEnabled,
@@ -141,8 +149,6 @@ const playButton = el('button', { type: 'button', class: 'play-button primary' }
 const setupSummary = el('p', { class: 'setup-summary' });
 const playError = el('p', { class: 'form-error' });
 const tapButton = el('button', { type: 'button', class: 'tap' }, 'TAP');
-const hihatPad = el('button', { type: 'button', class: 'tap side-pad', hidden: '' }, 'HI-HAT');
-const kickPad = el('button', { type: 'button', class: 'tap side-pad', hidden: '' }, 'KICK');
 const playKeys = el('p', { class: 'hint play-keys' });
 const live = new LiveView();
 const playResult = el('section', { class: 'play-result', hidden: '' });
@@ -160,10 +166,10 @@ const ladderThreshold = el('input', { type: 'number', min: '50', max: '100', ste
 ladderThreshold.value = readKey(LADDER_KEY) ?? '90';
 
 // Settings
-const accountStatus = el('p', { class: 'account-status' });
+const accountStatus = el('p', { class: 'account-status', role: 'status' });
+const retryButton = el('button', { type: 'button' }, 'Try again');
 const signInButton = el('button', { type: 'button', class: 'primary' }, 'Sign in with GitHub');
 const signOutButton = el('button', { type: 'button' }, 'Sign out');
-const inputSummary = el('p', { class: 'hint' });
 const deleteAllButton = el('button', { type: 'button', class: 'danger' }, 'Delete all sessions');
 
 let config: SessionConfig = loadConfig();
@@ -172,6 +178,7 @@ const form = new ConfigForm(config, (next, error) => {
   config = next;
   configError = error;
   if (!error) saveConfig(next);
+  savedPatterns.render();
   updateControls();
   updateSetupSummary();
   if (showSelect.value === 'same') showHistory();
@@ -212,42 +219,48 @@ tabList.addEventListener('keydown', (ev) => {
   tabButtons.get(next)?.focus();
 });
 
+/** Always in the top bar: "Sign in" when signed out, else who is signed in and whether everything is saved. */
+const accountButton = el('button', { type: 'button', class: 'account-button' });
 const settingsButton = el('button', { type: 'button', class: 'settings-button' }, icon(GEAR_SVG), el('span', {}, 'Settings'));
 
-const heroDone = el('button', { type: 'button', class: 'primary' }, 'Done');
-const heroClose = closeButton('Close input setup');
-const hero = el(
-  'section',
-  { class: 'hero', 'aria-labelledby': 'hero-title' },
-  el(
+const inputSwitch = el('div', { class: 'segmented', role: 'group', 'aria-label': 'Input' });
+for (const kind of ['trigger', 'midi', 'keyboard'] as const) {
+  const button = el('button', { type: 'button' }, INPUT_LABEL[kind]);
+  button.addEventListener('click', () => chooseInput(kind));
+  inputButtons.set(kind, button);
+  inputSwitch.append(button);
+}
+/** The chosen input's own setup; the others are hidden. */
+const inputSetup: Partial<Record<InputKind, HTMLElement>> = {
+  trigger: trigger.element,
+  midi: el(
     'div',
-    { class: 'hero-text' },
-    el('h2', { id: 'hero-title' }, 'Connect your kit'),
-    el(
-      'p',
-      {},
-      'Plug in your e-kit or practice pad over USB, choose it here, and hit a pad to check it comes through. ' +
-        'Acoustic practice pad? Connect the piezo trigger box. No kit? The Space bar and the TAP pad work too.',
-    ),
-    el('label', { class: 'field' }, el('span', {}, 'MIDI input'), midiSelect),
+    { class: 'midi-setup' },
+    el('label', { class: 'field' }, el('span', {}, 'MIDI device'), midiSelect),
     midiMessage,
     ...(['hihat', 'kick'] as const).map((pad) => el('div', { class: 'row pad-learn' }, padNoteText[pad], learnButtons[pad])),
-    trigger.element,
-    el('div', { class: 'row' }, heroDone),
   ),
+};
+const inputDone = el('button', { type: 'button', class: 'primary' }, 'Done, and don’t show again');
+const inputCard = el(
+  'section',
+  { class: 'card input-card' },
+  el('div', { class: 'input-main' }, el('h2', {}, 'Input'), inputSwitch, inputHint, ...Object.values(inputSetup), el('div', { class: 'row input-done' }, inputDone)),
   inputPad,
-  heroClose,
 );
+inputCard.hidden = loadInputCardHidden();
+/** In Settings: the input in use, and the way back to its card. */
+const inputSummary = el('p', { class: 'hint' });
+const changeInputButton = el('button', { type: 'button' }, 'Change or connect input');
 
 const settingsDialog = el('dialog', { class: 'settings', 'aria-labelledby': 'settings-title' });
-const showHeroButton = el('button', { type: 'button' }, 'Open input setup');
 const settingsClose = closeButton('Close settings');
 const accountSection = el(
   'section',
   {},
   el('h3', {}, 'Account'),
   accountStatus,
-  el('div', { class: 'row' }, signInButton, signOutButton),
+  el('div', { class: 'row' }, signInButton, retryButton, signOutButton),
 );
 settingsDialog.append(
   el(
@@ -255,7 +268,7 @@ settingsDialog.append(
     { class: 'settings-body' },
     el('div', { class: 'settings-head' }, el('h2', { id: 'settings-title' }, 'Settings'), settingsClose),
     accountSection,
-    el('section', {}, el('h3', {}, 'Input'), inputSummary, el('div', { class: 'row' }, showHeroButton)),
+    el('section', {}, el('h3', {}, 'Input'), inputSummary, el('div', { class: 'row' }, changeInputButton)),
     el('section', {}, el('h3', {}, 'Latency calibration'), calibration.element),
     el(
       'section',
@@ -268,50 +281,9 @@ settingsDialog.append(
 );
 
 const goPlayButton = el('button', { type: 'button', class: 'primary' }, 'Go play →');
-/** Holds the lesson plan card once the plan store (which needs cloud sync) exists. */
-const planSlot = el('div', { class: 'plan-slot' });
+/** Holds the saved patterns once their store (which needs cloud sync) exists. */
+const savedSlot = el('div');
 
-/** The whole practice setup: form fields, both pattern lines and the session options. */
-function currentSetup(): SetupSnapshot {
-  return {
-    ...form.setup,
-    lengthSeconds: Number(lengthSelect.value),
-    countIn: Number(countInSelect.value),
-    metronome: metronomeToggle.checked,
-    voice: isVoiceId(soundSelect.value) ? soundSelect.value : 'click',
-    dropOut: dropOutToggle.checked,
-  };
-}
-
-/** Puts a whole setup (e.g. a lesson plan step) into Set up, saving it like manual edits. */
-function loadSetup(s: SetupSnapshot): void {
-  lengthSelect.value = String(s.lengthSeconds);
-  saveLength(s.lengthSeconds);
-  countInSelect.value = String(s.countIn);
-  saveCountIn(s.countIn);
-  metronomeToggle.checked = s.metronome;
-  saveMetronome(s.metronome);
-  soundSelect.value = s.voice;
-  saveVoice(s.voice);
-  dropOutToggle.checked = s.dropOut;
-  saveDropOut(s.dropOut);
-  form.apply(s);
-}
-
-const runner = new PlanRunner({
-  currentSetup,
-  loadSetup,
-  startSession: () => {
-    if (configError !== null || calibration.running || session || pendingArm) return false;
-    void arm();
-    return true;
-  },
-  showSummary: (summary) => {
-    playResult.replaceChildren(summary);
-    playResult.hidden = false;
-  },
-  onChange: () => updateControls(),
-});
 const editSetupButton = el('button', { type: 'button', class: 'ghost' }, 'Change');
 const closeResultsButton = closeButton('Close session');
 resultsSection.append(closeResultsButton, resultsBody);
@@ -328,16 +300,16 @@ app.append(
     { class: 'topbar' },
     el('div', { class: 'brand' }, icon(LOGO_SVG), el('span', {}, 'Drum Practice')),
     tabList,
-    settingsButton,
+    el('div', { class: 'topbar-actions' }, accountButton, settingsButton),
   ),
-  hero,
   panel(
     'setup',
+    inputCard,
     form.error,
     el(
       'div',
       { class: 'setup-grid' },
-      el('section', { class: 'card setup-pattern' }, el('h2', {}, 'Pattern'), form.editor),
+      el('section', { class: 'card setup-pattern' }, el('h2', {}, 'Pattern'), form.editor, savedSlot),
       el(
         'div',
         { class: 'setup-side' },
@@ -368,19 +340,17 @@ app.append(
         ),
       ),
     ),
-    planSlot,
     el('div', { class: 'setup-footer' }, goPlayButton),
   ),
   panel(
     'play',
-    runner.element,
     el('div', { class: 'play-head' }, setupSummary, editSetupButton),
     form.preview,
     playError,
     el('div', { class: 'play-actions' }, playButton),
     playResult,
     el('section', { class: 'play-live' }, live.element),
-    el('div', { class: 'pads' }, hihatPad, tapButton, kickPad),
+    tapButton,
     playKeys,
   ),
   panel(
@@ -418,7 +388,7 @@ app.append(
   settingsDialog,
 );
 
-// ---------- Tabs, hero, settings ----------
+// ---------- Tabs, input test, settings ----------
 
 const storedTab = readKey(TAB_KEY);
 let currentTab: TabId = TABS.some((t) => t.id === storedTab) ? (storedTab as TabId) : 'setup';
@@ -434,19 +404,15 @@ function showTab(id: TabId): void {
 }
 showTab(currentTab);
 
-function hideHero(): void {
-  hero.hidden = true;
-  cancelPadLearn();
-}
-heroDone.addEventListener('click', hideHero);
-heroClose.addEventListener('click', hideHero);
-
 let padTimer: number | undefined;
 /** Lights the input-setup pad for a hit, with its velocity for MIDI. */
 function showInputTest(kind: InputKind, voice: Voice, velocity?: number): void {
-  padValue.textContent = kind === 'keyboard' ? { snare: '␣', hihat: 'H', kick: 'K' }[voice] : String(velocity ?? '');
+  padValue.textContent = kind === 'keyboard' ? '␣' : String(velocity ?? '');
   const what = { snare: 'Snare', hihat: 'Hi-hat', kick: 'Kick' }[voice];
-  padLabel.textContent = { midi: `${what} · velocity`, trigger: 'Trigger · intensity', keyboard: `${what} · keyboard` }[kind];
+  padLabel.textContent =
+    kind === input
+      ? { midi: `${what} · velocity`, trigger: 'Trigger · intensity', keyboard: 'Tap' }[kind]
+      : `${INPUT_LABEL[kind]} (not selected)`;
   inputPad.classList.remove('hit');
   void inputPad.offsetWidth; // restart the pulse
   inputPad.classList.add('hit', 'heard');
@@ -461,12 +427,21 @@ settingsDialog.addEventListener('click', (ev) => {
   if (ev.target === settingsDialog) settingsDialog.close();
 });
 settingsDialog.addEventListener('close', () => calibration.reset());
-showHeroButton.addEventListener('click', () => {
+inputDone.addEventListener('click', () => {
+  cancelPadLearn();
+  saveInputCardHidden();
+  inputCard.hidden = true;
+});
+changeInputButton.addEventListener('click', () => {
   settingsDialog.close();
-  hero.hidden = false;
+  inputCard.hidden = false;
+  showTab('setup');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 });
-goPlayButton.addEventListener('click', () => showTab('play'));
+goPlayButton.addEventListener('click', () => {
+  if (configError === null && !savedPatterns.ensureSaved()) return;
+  showTab('play');
+});
 editSetupButton.addEventListener('click', () => showTab('setup'));
 
 /** One-line description of what Start will play. */
@@ -474,20 +449,20 @@ function updateSetupSummary(): void {
   const length = LENGTH_OPTIONS.find((o) => String(o.seconds) === lengthSelect.value);
   const countIn = Number(countInSelect.value);
   const fades = metronomeToggle.checked && dropOutToggle.checked && lengthSelect.value !== '0';
-  const hasHihat = config.hihatSteps !== undefined;
-  const hasKick = config.kickSteps !== undefined;
-  hihatPad.hidden = !hasHihat;
-  kickPad.hidden = !hasKick;
-  const keys = ['Space for the snare', ...(hasHihat ? ['H for the hi-hat'] : []), ...(hasKick ? ['K for the kick'] : [])];
-  const triggerText = triggerOn ? 'The trigger box is connected. ' : '';
-  playKeys.textContent =
-    triggerText +
-    (keys.length === 1
-      ? 'Hit your kit, press Space, or tap the pad.'
-      : `Hit your kit, or press ${keys.slice(0, -1).join(', ')} and ${keys[keys.length - 1]}, or tap the pads.`);
+  const drum = DRUM_LABEL[form.drum];
+  playKeys.classList.remove('warn');
+  playKeys.textContent = {
+    keyboard: 'Press Space or tap the pad to play.',
+    trigger: triggerOn ? 'Play on your trigger box.' : 'The trigger box isn’t connected. Connect it in Settings, under Input.',
+    midi: `Play the ${{ hihat: 'hi-hat', snare: 'snare', kick: 'kick pedal' }[form.drum]} on your MIDI kit.`,
+  }[input];
+  if (input === 'midi') playKeys.textContent += ' Other drums on the staff are a guide and aren’t scored.';
   const parts = [
+    savedPatterns.currentName ?? 'Unsaved pattern',
+    drum,
+    INPUT_LABEL[input],
     `${config.bpm} BPM`,
-    `${config.beatsPerMeasure}/4${hasHihat ? ' + hi-hat' : ''}${hasKick ? ' + kick' : ''}`,
+    `${config.beatsPerMeasure}/4${config.measures ? `, ${config.measures} measures` : ''}`,
     length && length.seconds !== 0 ? length.label : 'until you stop',
     countIn === 0 ? 'no count-in' : `${countIn}-bar count-in`,
     metronomeToggle.checked
@@ -509,60 +484,112 @@ const sync = new CloudSync(showSyncState, (cloud) => {
   history = mergeHistories(cloud, history);
   saveHistory(history.slice(0, MAX_HISTORY));
   showHistory();
-  void planStore.refresh();
+  void patternStore.refresh();
 });
-const planStore = new PlanStore(sync, () => planEditor.render());
-const planEditor = new PlanEditor(planStore, {
-  currentSetup,
-  loadSetup,
-  startPlan: (plan) => {
-    showTab('play');
-    runner.start(plan);
-  },
+const patternStore = new PatternStore(sync, () => {
+  savedPatterns.render();
+  updateControls();
+  updateSetupSummary();
+  showHistory();
 });
-planSlot.append(planEditor.element);
+const savedPatterns = new SavedPatterns(patternStore, {
+  current: () => form.pattern,
+  full: () => form.fullPattern,
+  matches: (pattern) => form.matches(pattern),
+  load: (pattern) => form.loadPattern(pattern),
+});
+savedSlot.append(savedPatterns.element);
+
+/** Short state for the top bar, and its dot: green = saved, yellow = working, red = needs attention. */
+function accountBadge(s: SyncState): { text: string; dot: 'ok' | 'busy' | 'bad' } {
+  const unsaved = s.pending ? `${s.pending} not uploaded` : '';
+  switch (s.status) {
+    case 'synced':
+      return { text: 'Signed in', dot: 'ok' };
+    case 'syncing':
+      return { text: 'Saving…', dot: 'busy' };
+    case 'error':
+      return { text: unsaved || 'Sync problem', dot: 'bad' };
+    default:
+      return { text: unsaved || 'Can’t connect', dot: 'bad' };
+  }
+}
 
 function showSyncState(s: SyncState): void {
-  accountSection.hidden = s.status === 'off';
-  signInButton.hidden = s.userName !== null && s.status !== 'error';
+  const off = s.status === 'off';
+  accountSection.hidden = off;
+  accountButton.hidden = off;
+  signInButton.hidden = s.status === 'checking' || (s.userName !== null && s.status !== 'error');
   signOutButton.hidden = s.userName === null;
+  retryButton.hidden = s.status !== 'unreachable';
   const waiting = s.pending ? `${s.pending} session${s.pending === 1 ? '' : 's'} waiting to upload` : '';
-  const name = s.userName ?? '';
-  accountStatus.textContent =
-    s.status === 'signed-out'
-      ? waiting
-        ? `${waiting}. Sign in to save them to your account.`
-        : 'Sign in to keep your sessions in your account.'
-      : s.status === 'syncing'
-        ? `${name} · Syncing…`
-        : s.status === 'synced'
-          ? `${name} · All sessions saved to your account`
-          : s.status === 'offline'
-            ? `${name} · Offline${waiting ? ` — ${waiting}` : ''}`
-            : `${name ? `${name} · ` : ''}${s.message ?? ''}`;
+
+  const name = s.userName;
+  accountButton.classList.toggle('signed-out', name === null && s.status !== 'checking');
+  if (name !== null) {
+    const { text, dot } = accountBadge(s);
+    accountButton.replaceChildren(
+      el('span', { class: 'avatar', 'aria-hidden': 'true' }, name.charAt(0).toUpperCase(), el('span', { class: `sync-dot ${dot}` })),
+      el('span', { class: 'account-text' }, el('strong', {}, name), el('small', {}, text)),
+    );
+    accountButton.title = `Signed in as ${name}. ${text}`;
+    accountButton.setAttribute('aria-label', accountButton.title);
+  } else {
+    accountButton.replaceChildren(s.status === 'checking' ? 'Checking sign-in…' : 'Sign in');
+    accountButton.title = s.status === 'checking' ? '' : 'You are not signed in. Sessions and patterns stay in this browser.';
+    accountButton.removeAttribute('aria-label');
+  }
+  accountButton.disabled = s.status === 'checking';
+
+  const parts: Record<SyncState['status'], string[]> = {
+    off: [],
+    checking: ['Checking whether you’re signed in…'],
+    'signed-out': ['You’re not signed in. Sign in to keep your sessions and patterns in your account.', waiting],
+    syncing: ['Saving to your account…'],
+    synced: ['Everything is saved to your account.'],
+    unreachable: [`${s.message}.`, waiting, 'It tries again by itself; nothing is lost.'],
+    error: [s.message ?? '', waiting],
+  };
+  const text = parts[s.status].filter(Boolean).map((p) => (/[.…]$/.test(p) ? p : `${p}.`)).join(' ');
+  accountStatus.replaceChildren(...(name ? [el('strong', {}, `Signed in as ${name}`), el('br')] : []), text);
+}
+
+function signIn(): void {
+  sync.signIn().catch((err: unknown) => alert(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 showSyncState(sync.current);
-signInButton.addEventListener('click', () => {
-  sync.signIn().catch((err: unknown) => alert(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`));
+signInButton.addEventListener('click', signIn);
+accountButton.addEventListener('click', () => {
+  if (sync.signedIn) settingsDialog.showModal();
+  else signIn();
 });
+retryButton.addEventListener('click', () => void sync.retry());
 signOutButton.addEventListener('click', () => void sync.signOut());
 void sync.start();
 
-/** Fixed session length in measures for the Length select at `cfg`'s tempo; undefined = until I stop. */
+/**
+ * Fixed session length in measures for the Length select at `cfg`'s tempo, a whole number of
+ * times through the pattern; undefined = until I stop.
+ */
 function lengthMeasuresFor(cfg: SessionConfig): number | undefined {
   const seconds = Number(lengthSelect.value);
-  return seconds === 0 ? undefined : measuresForSeconds(seconds, (cfg.beatsPerMeasure * 60000) / cfg.bpm);
+  return seconds === 0 ? undefined : measuresForSeconds(seconds, (cfg.beatsPerMeasure * 60000) / cfg.bpm, cfg.measures);
 }
 
 /** Rebuilds the Show options (all, current settings, each pattern + tempo), keeping the selection. */
 function updateShowOptions(): void {
   const selected = showSelect.value || 'all';
   const groups = sessionGroups(history);
+  const names = patternNames(patternStore.patterns, history);
   showSelect.replaceChildren(
     el('option', { value: 'all' }, 'All sessions'),
     el('option', { value: 'same' }, 'Same settings as current'),
     ...groups.map((g) =>
-      el('option', { value: g.key }, `${describePattern(g.pattern).join(' · ')} @ ${g.bpm} BPM (${g.sessions})`),
+      el(
+        'option',
+        { value: g.key },
+        `${[names.get(g.pattern) ?? [], describePattern(g.pattern)].flat().join(' · ')} @ ${g.bpm} BPM (${g.sessions})`,
+      ),
     ),
   );
   showSelect.value = selected === 'all' || selected === 'same' || groups.some((g) => g.key === selected) ? selected : 'all';
@@ -572,16 +599,17 @@ const sameEntry = (a: HistoryEntry, b: HistoryEntry): boolean => (a.id ? a.id ==
 
 /** Opens a saved session's results, fetching its per-hit data from the account when this browser lacks it. */
 async function openSession(entry: HistoryEntry): Promise<void> {
+  const name = entry.patternName ?? patternNames(patternStore.patterns, history).get(entry.pattern);
   openEntry = entry;
   resultsSection.hidden = false;
   resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (entry.trace || !entry.id || !sync.signedIn) {
-    resultsBody.replaceChildren(renderHistoryResults(entry));
+    resultsBody.replaceChildren(renderHistoryResults(entry, name));
     return;
   }
   resultsBody.replaceChildren(el('p', { class: 'hint' }, 'Loading session…'));
   const full = await sync.fetchSession(entry.id);
-  if (openEntry === entry) resultsBody.replaceChildren(renderHistoryResults(full ?? entry));
+  if (openEntry === entry) resultsBody.replaceChildren(renderHistoryResults(full ?? entry, name));
 }
 
 function closeSession(): void {
@@ -613,14 +641,15 @@ function deleteSession(entry: HistoryEntry): void {
 
 function showProgress(): void {
   const threshold = Math.min(100, Math.max(50, ladderThreshold.valueAsNumber || 90));
+  const names = patternNames(patternStore.patterns, history);
   bestsBody.replaceChildren(
-    renderBests(personalBests(history), (key) => {
+    renderBests(personalBests(history), names, (key) => {
       showSelect.value = key;
       showHistory();
       historyBody.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }),
   );
-  ladderBody.replaceChildren(renderLadder(tempoLadder(history, threshold), threshold));
+  ladderBody.replaceChildren(renderLadder(tempoLadder(history, threshold), names, threshold));
 }
 
 /** History table and progress chart for the chosen sessions, plus bests and the tempo ladder. */
@@ -638,7 +667,7 @@ function showHistory(): void {
   historyBody.replaceChildren(
     history.length > 0 && shown.length === 0
       ? el('p', { class: 'hint' }, 'No saved sessions with the current BPM, pattern and length yet.')
-      : renderHistory(shown, (entry) => void openSession(entry), deleteSession),
+      : renderHistory(shown, patternNames(patternStore.patterns, history), (entry) => void openSession(entry), deleteSession),
   );
 }
 showHistory();
@@ -669,6 +698,8 @@ deleteAllButton.addEventListener('click', () => {
 
 let session: KitSession | null = null;
 let sessionConfig: SessionConfig | null = null;
+/** Name of the saved pattern being played, fixed at Start. */
+let sessionPattern: string | undefined;
 let counts: LiveCounts = { perfect: 0, early: 0, late: 0, extra: 0, missed: 0 };
 /** Offsets fixed at Start: what this session subtracts from its hits, shown and saved with it. */
 let sessionOffsets: InputOffsets = offsets;
@@ -695,22 +726,26 @@ const COUNT_IN_LEAD_MS = 300;
 
 function updateControls(): void {
   const active = session !== null || pendingArm !== null;
-  // A lesson plan owns the setup from its start to its end.
-  const locked = active || runner.active;
-  playButton.textContent = active ? 'Stop' : runner.waiting ? runner.startLabel : 'Start';
+  playButton.textContent = active ? 'Stop' : 'Start';
   playButton.classList.toggle('primary', !active);
   playButton.classList.toggle('danger', active);
-  playButton.disabled = !active && (configError !== null || calibration.running);
-  playError.textContent = configError === null ? '' : `Fix the pattern in Set up first: ${configError}`;
-  countInSelect.disabled = locked;
-  lengthSelect.disabled = locked;
-  dropOutToggle.disabled = locked || lengthSelect.value === '0' || !metronomeToggle.checked;
-  form.setDisabled(locked);
-  planEditor.setDisabled(locked);
-  goPlayButton.disabled = runner.active;
+  const unsaved = !savedPatterns.isSaved;
+  playButton.disabled = !active && (configError !== null || unsaved || calibration.running);
+  playError.textContent =
+    configError !== null
+      ? `Fix the pattern in Set up first: ${configError}`
+      : unsaved && !active
+        ? 'This pattern isn’t saved. Save it in Set up to play it.'
+        : '';
+  goPlayButton.textContent = configError === null && unsaved ? 'Save and go play →' : 'Go play →';
+  countInSelect.disabled = active;
+  lengthSelect.disabled = active;
+  dropOutToggle.disabled = active || lengthSelect.value === '0' || !metronomeToggle.checked;
+  form.setDisabled(active);
+  savedPatterns.setDisabled(active);
   calibration.setBlocked(active);
   tapButton.classList.toggle('armed', session !== null);
-  keepAwake(locked || calibration.running);
+  keepAwake(active || calibration.running);
 }
 
 /**
@@ -776,12 +811,13 @@ const playingStatus = (): string =>
     : 'Playing… the session ends by itself after the set length.';
 
 async function arm(): Promise<void> {
-  if (session || pendingArm || configError || calibration.running) return;
+  if (session || pendingArm || configError || !savedPatterns.isSaved || calibration.running) return;
   // Start is a user gesture: the only safe moment to create/resume audio.
   const audio = startAudio();
   const token = {};
   pendingArm = token;
-  hideHero();
+  cancelPadLearn();
+  updateSetupSummary();
   playResult.hidden = true;
   live.reset('Starting audio…');
   updateControls();
@@ -793,6 +829,7 @@ async function arm(): Promise<void> {
   const lengthMeasures = lengthMeasuresFor(base);
   sessionConfig = lengthMeasures === undefined ? base : { ...base, lengthMeasures };
   session = new KitSession(sessionConfig);
+  sessionPattern = savedPatterns.currentName;
   counts = { perfect: 0, early: 0, late: 0, extra: 0, missed: 0 };
   sessionOffsets = offsets;
   sessionKinds = [];
@@ -839,7 +876,6 @@ function stop(): void {
   pendingArm = null;
   live.reset('Stopped. Press Start to begin.');
   updateControls();
-  runner.stepFinished(null, true);
 }
 
 function finish(endedEarly: boolean): void {
@@ -869,16 +905,15 @@ function finish(endedEarly: boolean): void {
   // Nothing was played (stopped before the first hit, or a count-in session left silent).
   if (summary.totalExpected === 0 || !kind) {
     live.reset(started ? 'No hits recorded. Press Start to try again.' : 'Stopped. Press Start to begin.');
-    runner.stepFinished(null, endedEarly);
     return;
   }
   const applied: AppliedOffset = { kind, offsetMs: sessionOffsets[kind] };
   live.setStatus(endedEarly ? 'Stopped.' : 'Finished.');
   const extras = {
+    ...(sessionPattern === undefined ? {} : { patternName: sessionPattern }),
     ...(lengthLabel === null ? {} : { lengthLabel }),
     ...(dropout === null ? {} : { dropMeasure: dropout.dropMeasure }),
     ...(dropout?.returnMeasure == null ? {} : { returnMeasure: dropout.returnMeasure }),
-    ...(runner.tag === null ? {} : { plan: runner.tag }),
   };
   const entry = makeHistoryEntry(cfg, summary, new Date(), endedEarly, applied, extras);
   lastEntry = entry;
@@ -895,7 +930,6 @@ function finish(endedEarly: boolean): void {
   saveHistory(history.slice(0, MAX_HISTORY));
   showHistory();
   sync.queue(entry);
-  runner.stepFinished(entry, endedEarly);
 }
 
 function frame(): void {
@@ -923,32 +957,46 @@ function frame(): void {
   const end = session.endTime;
   live.setCountdown(end === null ? null : end - Math.max(now, session.gridOrigin as number));
   live.setNotice(dropNotice(measure));
-  form.setPlayhead(sinceOrigin < 0 ? null : Math.floor((elapsed % session.measureMs) / session.stepMs));
+  const patternMs = session.measureMs * (sessionConfig.measures ?? 1);
+  form.setPlayhead(sinceOrigin < 0 ? null : Math.floor((elapsed % patternMs) / session.stepMs));
   const missed = session.missedSoFar(now);
   if (missed > counts.missed) live.showMiss();
   counts.missed = missed;
   live.setCounts(counts);
 }
 
+/** Drums whose own MIDI pad has been hit since the page loaded (see hitCounts). */
+const padsHeard = new Set<Voice>();
+
 function handleHit(rawTimeMs: number, kind: InputKind, voice: Voice, velocity?: number): void {
-  tapButton.classList.remove('flash');
-  void tapButton.offsetWidth; // restart the flash animation
-  tapButton.classList.add('flash');
-  if (!hero.hidden) showInputTest(kind, voice, velocity);
+  if (currentTab === 'setup') showInputTest(kind, voice, velocity);
   if (calibration.running) {
     calibration.hit(rawTimeMs, kind);
     return;
   }
+  if (kind === 'midi') padsHeard.add(voice);
+  const { drum } = form;
+  if (!hitCounts(input, drum, kind, voice, padsHeard.has(drum))) {
+    if (session && kind !== input) {
+      playKeys.classList.add('warn');
+      playKeys.textContent = `That hit came from ${INPUT_LABEL[kind]}, but your input is ${INPUT_LABEL[input]}, so it wasn’t counted. Change it in Settings.`;
+    }
+    return;
+  }
+  tapButton.classList.remove('flash');
+  void tapButton.offsetWidth; // restart the flash animation
+  tapButton.classList.add('flash');
   // Remove the calibrated input latency/habit offset for this kind of input.
   const timeMs = rawTimeMs - sessionOffsets[kind];
   if (!session || (session.started && session.isFinished(timeMs))) return;
   const wasStarted = session.started;
-  const event: HitEvent | null = session.hit(timeMs, voice, velocity);
+  const event: HitEvent | null = session.hit(timeMs, drum, velocity);
   if (!event) return; // e.g. a stray hit during the count-in
   sessionKinds.push(kind);
   showSessionOffset(kind);
   counts[event.result]++;
-  live.showHit(event, event.voice === undefined && sessionConfig?.accents?.[event.step] === true);
+  const stepsPerMeasure = Math.round(session.measureMs / session.stepMs);
+  live.showHit(event, isAccented(sessionConfig?.accents, event, stepsPerMeasure));
   live.setCounts(counts);
   if (!wasStarted && sessionConfig) {
     live.setStatus(playingStatus());
@@ -965,7 +1013,6 @@ function handleHit(rawTimeMs: number, kind: InputKind, voice: Voice, velocity?: 
 
 playButton.addEventListener('click', () => {
   if (session || pendingArm) stop();
-  else if (runner.waiting) runner.startNow();
   else void arm();
 });
 metronomeToggle.addEventListener('change', () => {
@@ -1000,21 +1047,37 @@ soundSelect.addEventListener('change', () => {
 
 attachKeyboard(handleHit);
 attachTapButton(tapButton, handleHit);
-attachTapButton(hihatPad, handleHit, 'hihat');
-attachTapButton(kickPad, handleHit, 'kick');
 attachTapButton(calibration.tapButton, handleHit);
 attachTapButton(inputPad, handleHit);
 
-let midiText = '';
-function updateInputSummary(): void {
-  inputSummary.textContent = [midiText, triggerOn ? 'The trigger box is connected.' : ''].filter(Boolean).join(' ');
+/** Shows the setup of the input in use, and limits the drums to those it can play. */
+function showInput(): void {
+  for (const [kind, button] of inputButtons) button.setAttribute('aria-pressed', String(kind === input));
+  for (const [kind, node] of Object.entries(inputSetup)) node.hidden = kind !== input;
+  inputHint.textContent = {
+    keyboard: 'For testing: press Space, or tap the pad on the Play tab.',
+    trigger: 'The piezo box on USB.',
+    midi: 'An electronic kit or MIDI pad on USB. Plays the hi-hat, snare or kick, one at a time.',
+  }[input];
+  inputSummary.textContent = `You play with: ${INPUT_LABEL[input]}. Hits from anything else are ignored.`;
+  tapButton.hidden = input !== 'keyboard';
+  form.setPlayable(drumsFor(input));
+  savedPatterns.render();
+  updateControls();
+  updateSetupSummary();
+}
+
+function chooseInput(kind: InputKind): void {
+  if (session || pendingArm) return;
+  cancelPadLearn();
+  saveInput(kind);
+  input = kind;
+  showInput();
 }
 
 function setMidiMessage(text: string, warn = false): void {
   midiMessage.textContent = text;
   midiMessage.classList.toggle('warn', warn);
-  midiText = text;
-  updateInputSummary();
 }
 
 function showMidiStatus(status: MidiStatus): void {
@@ -1024,12 +1087,12 @@ function showMidiStatus(status: MidiStatus): void {
       return;
     case 'unsupported':
       setMidiMessage(
-        'This browser has no Web MIDI (e.g. Safari, Firefox). Use Chrome or Edge for your kit — Space and TAP still work.',
+        'This browser has no Web MIDI (e.g. Safari, Firefox). Use Chrome or Edge for your kit.',
         true,
       );
       return;
     case 'denied':
-      setMidiMessage(`MIDI access was denied (${status.message}). Space and TAP still work.`, true);
+      setMidiMessage(`MIDI access was denied (${status.message}).`, true);
       return;
     case 'ready': {
       const previous = midiSelect.value || ALL_INPUTS;
@@ -1101,6 +1164,12 @@ for (const pad of ['hihat', 'kick'] as const) {
   });
 }
 midiSelect.addEventListener('change', () => midi.select(midiSelect.value));
+showInput();
+if (loadInput() === null && input === 'trigger') {
+  // Patterns from before inputs were chosen are on the snare, which the trigger box doesn't play.
+  form.snareToTap();
+  saveInput(input);
+}
 void midi.init();
 
 if (loadTriggerEnabled()) trigger.reconnect();

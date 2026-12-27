@@ -23,7 +23,7 @@ export interface SessionTrace {
   toleranceMs: number;
   hits: TraceHit[];
   missed: NotePos[];
-  /** Accented steps (index = step within the measure); absent when the pattern has none. */
+  /** Accented steps of the whole pattern, which may span several measures; absent when it has none. */
   accents?: boolean[];
 }
 
@@ -61,6 +61,10 @@ export const ROLLING_WINDOW = 8;
 /** Musical position in measures, e.g. measure 2 step 4 of 8 → 2.5. */
 export const position = (p: NotePos, stepsPerMeasure: number): number =>
   p.measure + p.step / stepsPerMeasure;
+
+/** Whether the note at `p` is accented; `accents` covers the pattern's measures, which repeat. */
+export const isAccented = (accents: readonly boolean[] | undefined, p: NotePos, stepsPerMeasure: number): boolean =>
+  accents !== undefined && accents[(p.measure * stepsPerMeasure + p.step) % accents.length] === true;
 
 export const isScored = (h: TraceHit): boolean =>
   h.result === 'perfect' || h.result === 'early' || h.result === 'late';
@@ -266,17 +270,24 @@ export interface IntensityPoint {
   levelPct: number;
 }
 
+/** The drum a trace's accents belong to: the snare if it was in the pattern, else the drum played. */
+function accentedDrum(trace: SessionTrace): Drum {
+  const played = new Set([...trace.hits, ...trace.missed].map((n) => drumOf(n)));
+  return (['snare', 'hihat', 'kick'] as const).find((d) => played.has(d)) ?? 'snare';
+}
+
 /**
  * One drum's hits carrying an intensity, extras excluded, ordered by musical position, with
  * their relative levels. Each drum is measured on its own: a pedal or a hi-hat naturally sits
- * at a different level from the snare. Accents are the snare line's.
+ * at a different level from the snare.
  */
 export function intensityPoints(trace: SessionTrace, drum: Drum = 'snare'): IntensityPoint[] {
   const s = trace.stepsPerMeasure;
+  const hasAccents = accentedDrum(trace) === drum;
   const hits = trace.hits
     .filter((h) => h.velocity !== undefined && h.result !== 'extra' && drumOf(h) === drum)
     .sort((a, b) => position(a, s) - position(b, s));
-  const samples = hits.map((h) => ({ velocity: h.velocity as number, accent: drum === 'snare' && trace.accents?.[h.step] === true }));
+  const samples = hits.map((h) => ({ velocity: h.velocity as number, accent: hasAccents && isAccented(trace.accents, h, s) }));
   const levels = relativeLevels(samples);
   return hits.map((hit, i) => ({ hit, accent: samples[i].accent, levelPct: levels[i] }));
 }
@@ -459,7 +470,7 @@ export function splitAtDrop(trace: SessionTrace, dropout: Dropout): DropoutSplit
 /** Builds the chartable trace of a just-finished session. */
 export function traceFromSummary(summary: Summary, config: SessionConfig): SessionTrace {
   return {
-    stepsPerMeasure: config.steps.length,
+    stepsPerMeasure: config.beatsPerMeasure * config.subdivision,
     toleranceMs: config.toleranceMs,
     hits: summary.hits.map((h) => ({
       measure: h.measure,

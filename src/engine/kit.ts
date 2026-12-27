@@ -26,8 +26,9 @@ export class KitSession {
       lines.push({ voice, session: new TimingSession(cfg) });
     };
     add('snare', base.steps, accents);
-    add('hihat', hihatSteps);
-    add('kick', kickSteps);
+    // Accents belong to the first line there is.
+    add('hihat', hihatSteps, lines.length === 0 ? accents : undefined);
+    add('kick', kickSteps, lines.length === 0 ? accents : undefined);
     this.lines = lines;
     this.stepMs = lines[0].session.stepMs;
     this.measureMs = lines[0].session.measureMs;

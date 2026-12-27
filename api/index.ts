@@ -4,7 +4,7 @@ import { cors } from 'hono/cors';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { Pool } from 'pg';
 import { parseHistory, UUID } from '../src/history';
-import { parsePlan } from '../src/plans';
+import { parseSavedPattern } from '../src/patterns';
 
 const databaseUrl = process.env.DATABASE_URL;
 const authBaseUrl = process.env.NEON_AUTH_BASE_URL;
@@ -18,6 +18,8 @@ const list = (value: string | undefined): string[] =>
     .map((v) => v.trim())
     .filter(Boolean);
 const allowedOrigins = list(process.env.ALLOWED_ORIGINS);
+/** The dev server, on whichever port was free. Every route still needs an allowed user's token. */
+const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/;
 /** Neon Auth user ids allowed to use the API; anyone else who signs in with GitHub gets 403. */
 const allowedUserIds = new Set(list(process.env.ALLOWED_USER_IDS));
 
@@ -26,14 +28,14 @@ attachDatabasePool(pool);
 const jwks = createRemoteJWKSet(new URL(jwksUrl));
 const issuer = new URL(authBaseUrl).origin;
 
-/** Largest accepted session or plan upload; a long session with per-hit data is far below this. */
+/** Largest accepted session or pattern upload; a long session with per-hit data is far below this. */
 const MAX_BODY_BYTES = 512 * 1024;
 const app = new Hono<{ Variables: { userId: string } }>();
 
 app.use(
   '*',
   cors({
-    origin: (origin) => (allowedOrigins.includes(origin) ? origin : null),
+    origin: (origin) => (allowedOrigins.includes(origin) || LOCAL_ORIGIN.test(origin) ? origin : null),
     allowMethods: ['GET', 'PUT', 'DELETE'],
     allowHeaders: ['Authorization', 'Content-Type'],
     maxAge: 600,
@@ -109,22 +111,22 @@ app.delete('/sessions', async (c) => {
   return c.json({ deleted: result.rowCount ?? 0 });
 });
 
-/** The caller's lesson plans. */
-app.get('/plans', async (c) => {
-  const { rows } = await pool.query<{ plan: object }>(
-    'select plan from plans where user_id = $1 order by updated_at desc',
+/** The caller's saved patterns. */
+app.get('/patterns', async (c) => {
+  const { rows } = await pool.query<{ pattern: object }>(
+    'select pattern from patterns where user_id = $1 order by updated_at desc',
     [c.get('userId')],
   );
-  return c.json(rows.map((r) => r.plan));
+  return c.json(rows.map((r) => r.pattern));
 });
 
 /**
- * Creates or replaces a plan. A copy older than the stored one is ignored (200), so a
+ * Creates or replaces a pattern. A copy older than the stored one is ignored (200), so a
  * device coming back online can't overwrite a newer edit; another user's id is a 409.
  */
-app.put('/plans/:id', async (c) => {
+app.put('/patterns/:id', async (c) => {
   const id = c.req.param('id');
-  if (!UUID.test(id)) return c.json({ error: 'Bad plan id' }, 400);
+  if (!UUID.test(id)) return c.json({ error: 'Bad pattern id' }, 400);
   if (Number(c.req.header('content-length') ?? 0) > MAX_BODY_BYTES) return c.json({ error: 'Too large' }, 413);
   const text = await c.req.text();
   if (text.length > MAX_BODY_BYTES) return c.json({ error: 'Too large' }, 413);
@@ -132,27 +134,27 @@ app.put('/plans/:id', async (c) => {
   try {
     data = JSON.parse(text);
   } catch {
-    return c.json({ error: 'Invalid plan' }, 400);
+    return c.json({ error: 'Invalid pattern' }, 400);
   }
-  const plan = parsePlan(data);
-  if (!plan || plan.id !== id) return c.json({ error: 'Invalid plan' }, 400);
+  const pattern = parseSavedPattern(data);
+  if (!pattern || pattern.id !== id) return c.json({ error: 'Invalid pattern' }, 400);
   const userId = c.get('userId');
   const saved = await pool.query(
-    `insert into plans (id, user_id, updated_at, plan) values ($1, $2, $3, $4)
-     on conflict (id) do update set updated_at = excluded.updated_at, plan = excluded.plan
-     where plans.user_id = excluded.user_id and plans.updated_at <= excluded.updated_at
+    `insert into patterns (id, user_id, updated_at, pattern) values ($1, $2, $3, $4)
+     on conflict (id) do update set updated_at = excluded.updated_at, pattern = excluded.pattern
+     where patterns.user_id = excluded.user_id and patterns.updated_at <= excluded.updated_at
      returning id`,
-    [id, userId, plan.updatedAt, JSON.stringify(plan)],
+    [id, userId, pattern.updatedAt, JSON.stringify(pattern)],
   );
   if (saved.rowCount) return c.json({ id }, 200);
-  const existing = await pool.query('select 1 from plans where id = $1 and user_id = $2', [id, userId]);
+  const existing = await pool.query('select 1 from patterns where id = $1 and user_id = $2', [id, userId]);
   return existing.rowCount ? c.json({ id, stale: true }, 200) : c.json({ error: 'Conflict' }, 409);
 });
 
-app.delete('/plans/:id', async (c) => {
+app.delete('/patterns/:id', async (c) => {
   const id = c.req.param('id');
-  if (!UUID.test(id)) return c.json({ error: 'Bad plan id' }, 400);
-  const result = await pool.query('delete from plans where id = $1 and user_id = $2', [id, c.get('userId')]);
+  if (!UUID.test(id)) return c.json({ error: 'Bad pattern id' }, 400);
+  const result = await pool.query('delete from patterns where id = $1 and user_id = $2', [id, c.get('userId')]);
   return c.json({ deleted: result.rowCount ?? 0 });
 });
 

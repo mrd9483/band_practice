@@ -30,9 +30,14 @@ export function evennessCell(values: Partial<Record<Drum, number | Best>>): HTML
   return cell;
 }
 
-/** A pattern table cell in plain words, each drum on its own row ("Hi-hat 8ths", "Snare 2, 4"). */
-export function patternCell(pattern: string, attrs: Record<string, string> = {}): HTMLTableCellElement {
-  return el('td', { ...attrs, class: 'pattern' }, ...describePattern(pattern).map((line) => el('span', { class: 'pattern-part' }, line)));
+/** Pattern names by history text (see patternNames). */
+export type Names = ReadonlyMap<string, string>;
+
+/** A pattern table cell: its name if it has one, then its notes in plain words, each drum on its own row ("Hi-hat 8ths", "Snare 2, 4"). */
+export function patternCell(pattern: string, name: string | undefined, attrs: Record<string, string> = {}): HTMLTableCellElement {
+  const notes = describePattern(pattern).map((line) => el('span', { class: 'pattern-part' }, line));
+  if (name === undefined) return el('td', { ...attrs, class: 'pattern' }, ...notes);
+  return el('td', { ...attrs, class: 'pattern named' }, el('strong', {}, name), ...notes);
 }
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
@@ -44,7 +49,7 @@ function bestCell(best: Best | null, text: (v: number) => string): HTMLElement {
 }
 
 /** Personal bests per pattern + tempo; clicking a row shows that group's sessions. */
-export function renderBests(rows: readonly GroupBests[], onSelect: (groupKey: string) => void): HTMLElement {
+export function renderBests(rows: readonly GroupBests[], names: Names, onSelect: (groupKey: string) => void): HTMLElement {
   if (rows.length === 0) {
     return el('p', { class: 'hint' }, 'Finish a session of at least 16 notes to set your first bests.');
   }
@@ -53,7 +58,7 @@ export function renderBests(rows: readonly GroupBests[], onSelect: (groupKey: st
     const row = el(
       'tr',
       { class: 'selectable', tabindex: '0', title: 'Show these sessions in the history below' },
-      patternCell(r.pattern),
+      patternCell(r.pattern, names.get(r.pattern)),
       el('td', { class: 'num' }, String(r.bpm)),
       el('td', { class: 'num' }, String(r.sessions)),
       bestCell(r.perfectPct, formatPercent),
@@ -80,7 +85,7 @@ export function renderBests(rows: readonly GroupBests[], onSelect: (groupKey: st
 const attemptText = (a: LadderAttempt): string => `${a.bpm} BPM · ${formatPercent(a.perfectPct)}`;
 
 /** Fastest tempo per pattern at or above the threshold, and the closest attempt above it. */
-export function renderLadder(rows: readonly LadderRow[], thresholdPct: number): HTMLElement {
+export function renderLadder(rows: readonly LadderRow[], names: Names, thresholdPct: number): HTMLElement {
   if (rows.length === 0) return el('p', { class: 'hint' }, 'No completed sessions yet.');
   const body = el('tbody');
   for (const r of rows) {
@@ -88,7 +93,7 @@ export function renderLadder(rows: readonly LadderRow[], thresholdPct: number): 
       el(
         'tr',
         {},
-        patternCell(r.pattern),
+        patternCell(r.pattern, names.get(r.pattern)),
         r.highest
           ? el('td', { class: 'num ladder-top' }, `${r.highest.bpm} BPM`, el('span', { class: 'when' }, when(r.highest.date)))
           : el('td', { class: 'num' }, `not yet ${thresholdPct}%`),

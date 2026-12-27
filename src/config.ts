@@ -4,7 +4,9 @@ import {
   fromSteps,
   isValidEntryList,
   parseEntries,
+  parseKitLines,
   STEP_SUBDIVISIONS,
+  type KitLines,
   type NoteEntry,
 } from './notation/pattern';
 
@@ -79,6 +81,18 @@ export function parseStoredLine(raw: string | null, beats: number): NoteEntry[] 
     return entries && isValidEntryList(entries, MAX_BEATS) ? fitEntries(entries, beats) : [];
   } catch {
     return [];
+  }
+}
+
+/**
+ * The stored pattern of up to MAX_MEASURES measures. Null when absent or malformed; versions
+ * before 5.0 stored one measure per line instead (see parseStoredPattern, parseStoredLine).
+ */
+export function parseStoredLines(raw: string | null): KitLines | null {
+  try {
+    return raw ? parseKitLines(JSON.parse(raw), MAX_BEATS) : null;
+  } catch {
+    return null;
   }
 }
 

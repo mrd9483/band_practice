@@ -81,7 +81,7 @@ describe('lines on the shared grid', () => {
   const e8: NoteEntry = { ticks: 6, rest: false };
   it('uses the finest subdivision any line needs', () => {
     const { subdivision, steps, hihatSteps, kickSteps } = toKitSteps(
-      { snare: [qr, q, qr, q], hihat: [e8, e8, e8, e8, e8, e8, e8, e8], kick: [q, qr, q, qr] },
+      { snare: [[qr, q, qr, q]], hihat: [[e8, e8, e8, e8, e8, e8, e8, e8]], kick: [[q, qr, q, qr]] },
       4,
     );
     expect(subdivision).toBe(2);

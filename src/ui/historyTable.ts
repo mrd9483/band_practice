@@ -3,7 +3,7 @@ import type { AppliedOffset } from '../calibration';
 import { entryOffset, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent } from '../format';
 import { progressChart } from './chart';
-import { evennessCell, patternCell } from './progressViews';
+import { evennessCell, patternCell, type Names } from './progressViews';
 import { el } from './dom';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -42,6 +42,7 @@ function offsetCell(applied: AppliedOffset | null, older: AppliedOffset | null):
  */
 export function renderHistory(
   entries: readonly HistoryEntry[],
+  names: Names,
   onSelect: (entry: HistoryEntry) => void,
   onDelete: (entry: HistoryEntry) => void,
 ): HTMLElement {
@@ -87,7 +88,7 @@ export function renderHistory(
         ...(e.endedEarly ? [' ', tipBadge('stopped', '⚠', 'Stopped early — results cover only what was played')] : []),
       ),
       el('td', { class: 'num' }, String(e.bpm)),
-      patternCell(e.pattern, { title: `${e.beatsPerMeasure} beats, ${sub}` }),
+      patternCell(e.pattern, e.patternName ?? names.get(e.pattern), { title: `${e.beatsPerMeasure} beats, ${sub}` }),
       el(
         'td',
         e.lengthMeasures === undefined ? {} : { title: `${e.lengthMeasures} measures` },

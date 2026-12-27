@@ -333,3 +333,48 @@ describe('config validation', () => {
     expect(validateConfig(quarters({ subdivision: 12, steps: Array.from({ length: 48 }, (_, i) => i % 12 === 0) }))).toBeNull();
   });
 });
+
+describe('patterns of several measures', () => {
+  /** Measure 1: beats 1 and 3; measure 2: beat 2; measure 3: rests. */
+  const three = (overrides: Partial<SessionConfig> = {}): SessionConfig =>
+    quarters({
+      measures: 3,
+      steps: [true, false, true, false, false, true, false, false, false, false, false, false],
+      ...overrides,
+    });
+
+  it('reports the session measure and the step within it, repeating the whole pattern', () => {
+    const s = new TimingSession(three());
+    expect(s.measureMs).toBe(2000);
+    s.start(0);
+    expect(s.hit(1000)).toMatchObject({ measure: 0, step: 2, result: 'perfect' });
+    expect(s.hit(2510)).toMatchObject({ measure: 1, step: 1, deviationMs: 10 });
+    expect(s.hit(6000)).toMatchObject({ measure: 3, step: 0, result: 'perfect' });
+    // Play reached measure 4: its second note counts, the next measure's doesn't.
+    expect(s.summary()).toMatchObject({ measuresPlayed: 4, totalExpected: 5, perfect: 3, missed: 2 });
+    expect(s.summary().missedNotes).toEqual([{ measure: 0, step: 0 }, { measure: 3, step: 2 }]);
+    expect(s.missedSoFar(20000)).toBe(2);
+  });
+
+  it('counts exactly the notes within a fixed length, even one that cuts the pattern', () => {
+    const s = new TimingSession(three({ lengthMeasures: 4 }));
+    s.start(0);
+    expect(s.summary()).toMatchObject({ measuresPlayed: 4, totalExpected: 5, missed: 5 });
+    expect(s.endTime).toBe(7750); // last note 7000, the next (measure 5, beat 2) 8500
+    expect(s.hit(8500)).toBeNull();
+  });
+
+  it('does not take the pattern’s own rests for the player stopping', () => {
+    const s = new TimingSession(three({ silenceMeasures: 1 }));
+    s.start(0);
+    s.hit(2500);
+    expect(s.isFinished(6000)).toBe(false);
+    expect(s.isFinished(8500)).toBe(true);
+  });
+
+  it('checks the step count against the number of measures', () => {
+    expect(validateConfig(three())).toBeNull();
+    expect(validateConfig(three({ measures: 2 }))).toMatch(/exactly 8 steps/);
+    expect(validateConfig(three({ measures: 0 }))).toMatch(/Measures/);
+  });
+});

@@ -11,7 +11,7 @@ const s16: NoteEntry = { ticks: 3, rest: false };
 
 /** The saved text of a pattern (as sessions store it), described. */
 function words(lines: { snare?: NoteEntry[]; hihat?: NoteEntry[]; kick?: NoteEntry[] }, beats = 4): string[] {
-  const grid = toKitSteps({ snare: lines.snare ?? [], hihat: lines.hihat ?? [], kick: lines.kick ?? [] }, beats);
+  const grid = toKitSteps({ snare: [lines.snare ?? []], hihat: [lines.hihat ?? []], kick: [lines.kick ?? []] }, beats);
   return describePattern(
     configPattern({
       ...grid,
@@ -54,9 +54,9 @@ describe('describePattern', () => {
     const kick = (beats: number): NoteEntry[] => Array.from({ length: beats }, (_, i) => (i % 2 ? qr : q));
     const cases = PRESETS.flatMap((p) =>
       [2, 3, 4, 5, 7].flatMap((beats) => [
-        { snare: presetEntries(p.id, beats), hihat: [], kick: [], beats },
+        { snare: [presetEntries(p.id, beats)], hihat: [[]], kick: [[]], beats },
         // As a hi-hat line over a kick, the snare left empty.
-        { snare: [], hihat: presetEntries(p.id, beats), kick: kick(beats), beats },
+        { snare: [[]], hihat: [presetEntries(p.id, beats)], kick: [kick(beats)], beats },
       ]),
     );
     for (const { beats, ...lines } of cases) {
@@ -69,20 +69,35 @@ describe('describePattern', () => {
       };
       const parsed = parsePattern(configPattern(config));
       expect(parsed?.beats).toBe(beats);
-      const back = toKitSteps(parsed?.lines ?? { snare: [], hihat: [], kick: [] }, beats);
+      const back = toKitSteps(parsed?.lines ?? { snare: [[]], hihat: [[]], kick: [[]] }, beats);
       expect(back).toEqual(grid);
     }
   });
 
   it('reads back what configPattern writes, and leaves unreadable text as is', () => {
-    const lines = { snare: presetEntries('dotted', 4), hihat: [], kick: [q, qr, q, qr] };
+    const lines = { snare: [presetEntries('dotted', 4)], hihat: [[]], kick: [[q, qr, q, qr]] };
     const grid = toKitSteps(lines, 4);
     const text = configPattern({ ...grid, hihatSteps: undefined });
     const parsed = parsePattern(text);
     expect(parsed?.beats).toBe(4);
-    expect(toSteps(parsed?.lines.snare ?? [], 4).steps).toEqual(toSteps(lines.snare, 4).steps);
+    expect(toSteps(parsed?.lines.snare[0] ?? [], 4).steps).toEqual(toSteps(lines.snare[0], 4).steps);
     expect(describePattern('not a pattern')).toEqual(['not a pattern']);
     // Lines of different lengths can't be one measure.
     expect(parsePattern('4× q | kick 3× q')).toBeNull();
+  });
+
+  it('writes, reads back and describes several measures', () => {
+    const lines = {
+      snare: [[qr, q, qr, q], [qr, q, qr, { ...q, accent: true as const }]],
+      hihat: [Array(8).fill(e8), Array(8).fill(e8)],
+      kick: [[q], []],
+    };
+    const text = configPattern({ measures: 2, ...toKitSteps(lines, 4) });
+    expect(text).toBe('2× qr q / qr q qr >q | hi-hat 4× 8 8 / 4× 8 8 | kick q qr qr qr / 4× qr');
+    expect(toKitSteps(parsePattern(text)?.lines ?? lines, 4)).toEqual(toKitSteps(lines, 4));
+    expect(describePattern(text)).toEqual(['2 measures', 'Hi-hat 8ths', 'Snare 2, 4 / 2, 4, accent on 4', 'Kick 1 / rest']);
+    // Every line needs the same number of measures, of the same length.
+    expect(parsePattern('4× q / 4× q | kick 4× q')).toBeNull();
+    expect(parsePattern('4× q / 3× q')).toBeNull();
   });
 });

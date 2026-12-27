@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { Summary } from './engine';
+import { analyzeIntensity, isAccented, traceFromSummary } from './analysis';
+import { KitSession, type Summary } from './engine';
 import { defaultConfig } from './config';
 import {
   MAX_TRACED_HISTORY,
   addHistoryEntry,
   compareKey,
+  configPattern,
   entryOffset,
   entryTrace,
   makeHistoryEntry,
@@ -79,6 +81,18 @@ describe('history serialization', () => {
     expect(entryTrace(parsed)?.accents).toEqual([true, false, false, false]);
     const bad = { ...entry, trace: { ...entry.trace, accents: [9] } };
     expect(parseHistory(JSON.stringify([bad]))[0].trace).toBeUndefined();
+  });
+
+  it('keeps the accents of a pattern of several measures', () => {
+    const steps = new Array<boolean>(8).fill(true);
+    const accents = steps.map((_, i) => i === 5);
+    const config = { ...defaultConfig(), measures: 2, steps, accents };
+    const entry = makeHistoryEntry(config, summary, new Date('2026-01-01T10:00:00Z'), false, { kind: 'midi', offsetMs: 0 });
+    expect(entry.pattern).toBe('4× q / q >q q q');
+    const trace = entryTrace(parseHistory(JSON.stringify([entry]))[0]);
+    expect(trace).toMatchObject({ stepsPerMeasure: 4, accents });
+    const at = (measure: number) => isAccented(trace?.accents, { measure, step: 1 }, 4);
+    expect([at(0), at(1), at(2), at(3)]).toEqual([false, true, false, true]);
   });
 
   it('keeps MIDI intensity per hit and the session evenness', () => {
@@ -226,5 +240,24 @@ describe('history serialization', () => {
     expect(sameSettings(entryAt('2026-01-05T10:00:00Z'), compareKey(defaultConfig()))).toBe(true);
     expect(sameSettings({ ...timedAt('2026-01-05T10:00:00Z'), bpm: 91 }, key)).toBe(false);
     expect(sameSettings({ ...timedAt('2026-01-05T10:00:00Z'), pattern: `${key.pattern} 8` }, key)).toBe(false);
+  });
+});
+
+describe('accents on a drum other than the snare', () => {
+  const off = [false, false, false, false];
+  const config = { ...defaultConfig(), subdivision: 1, steps: off, hihatSteps: [true, true, true, true], accents: [true, false, false, false] };
+
+  it('writes them on the line that is played', () => {
+    expect(configPattern(config)).toBe('hi-hat >q q q q');
+    expect(configPattern({ ...config, steps: [true, true, true, true] })).toBe('>q q q q | hi-hat 4× q');
+  });
+
+  it('judges accented hits as their own group', () => {
+    const session = new KitSession({ ...config, bpm: 60, lengthMeasures: 2 });
+    session.start(0);
+    for (let i = 0; i < 8; i++) session.hit(i * 1000, 'hihat', i % 4 === 0 ? 120 : 60);
+    const a = analyzeIntensity(traceFromSummary(session.summary(), config), 'hihat');
+    expect(a?.accents).toMatchObject({ hits: 2, mean: 120 });
+    expect(a?.others).toMatchObject({ hits: 6, mean: 60 });
   });
 });
