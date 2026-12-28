@@ -3,11 +3,12 @@ import { readKey, writeKey } from '../storage';
 import { el } from '../ui/dom';
 import { brand } from '../ui/topbar';
 import { keepAwake } from '../wakeLock';
-import { drawHighway, type TracePoint } from './highway';
+import { drawHighway, drawNoteLines, type Bar, type TracePoint } from './highway';
 import { buildPhrase, buildRound, KEYS, noteNames, octaveFree, pitchClass, scaleOf, type Mode } from './notes';
 import {
   BEAT_MS,
   isHit,
+  isPast,
   newPhrase,
   NOTE_MS,
   noteIndexAt,
@@ -16,6 +17,8 @@ import {
   type SungNote,
 } from './phrase';
 import { detectPitch, makeTracker, type Reading } from './pitch';
+import { SongView } from './songView';
+import { playTone, stopTones } from './tones';
 
 /** Cents from the note that still count as on pitch. */
 const TOLERANCE = 30;
@@ -23,6 +26,8 @@ const TOLERANCE = 30;
 const TRACE_LENGTH = 240;
 /** Time between pitch readings. */
 const TICK_MS = 40;
+/** The same for songs, whose notes can be very short. */
+const SONG_TICK_MS = 25;
 /** Practice: notes per round, how long to hold each, and the time allowed. */
 const ROUND = 10;
 const HOLD_MS = 1000;
@@ -40,7 +45,7 @@ const READING_LAG_MS = 150;
 
 /** On pitch, off pitch, out of key: the drums' result colours. */
 type Verdict = 'perfect' | 'early' | 'missed';
-type View = 'free' | 'practice' | 'phrase';
+type View = 'free' | 'practice' | 'phrase' | 'song';
 
 // ---------- Controls ----------
 
@@ -93,6 +98,10 @@ const HINTS: Record<View, string> = {
     'The app plays a note from your key. When it stops, sing “ahh” on that note and hold it until the bar fills, about one second. ' +
     'Any octave counts. You get 10 seconds per note and 10 notes per round. If you are on a voice call, mute or end it first. ' +
     'Audio stays on this device and isn’t recorded.',
+  song:
+    'Songs come from UltraStar files, the karaoke format with the notes and words of a song in one text file. Line by line, the app plays ' +
+    'a line and you sing it back; Whole song scrolls through without stopping. Any octave counts, and you’re not judged on spoken notes. ' +
+    'The app plays the tune, not the recording. Songs and audio stay on this device.',
   phrase:
     'The app plays five notes while they scroll past. Then they come around again and it’s your turn: sing each note as its bar crosses ' +
     'the orange line. A bar turns aqua once you’ve been on pitch for about half a second, and red if you miss it. Any octave counts. ' +
@@ -100,12 +109,22 @@ const HINTS: Record<View, string> = {
 };
 const hint = el('p', { class: 'hint' });
 
+const songs = new SongView(
+  scoreText,
+  () => {
+    updateControls();
+    if (view === 'song' && !mic) songs.showIdle();
+  },
+  () => stop(),
+);
+
 // ---------- Layout ----------
 
 const VIEWS: ReadonlyArray<{ id: View; label: string }> = [
-  { id: 'free', label: 'Sing a song' },
+  { id: 'free', label: 'Free singing' },
   { id: 'practice', label: 'Practice notes' },
   { id: 'phrase', label: 'Five notes' },
+  { id: 'song', label: 'Songs' },
 ];
 const tabList = el('nav', { class: 'tabs sing-tabs', role: 'tablist', 'aria-label': 'Sections' });
 const tabButtons = new Map<View, HTMLButtonElement>();
@@ -123,19 +142,22 @@ tabList.addEventListener('keydown', (ev) => {
   tabButtons.get(next)?.focus();
 });
 
+const keySetup = el(
+  'section',
+  { class: 'card sing-setup' },
+  el('label', { class: 'field' }, el('span', {}, 'Key'), keySelect),
+  el('label', { class: 'field' }, el('span', {}, 'Scale'), modeSelect),
+  voiceField,
+);
 const panel = el(
   'div',
   { class: 'panel panel-play', role: 'tabpanel', id: 'panel-sing' },
-  el(
-    'section',
-    { class: 'card sing-setup' },
-    el('label', { class: 'field' }, el('span', {}, 'Key'), keySelect),
-    el('label', { class: 'field' }, el('span', {}, 'Scale'), modeSelect),
-    voiceField,
-  ),
+  keySetup,
+  songs.setup,
   errorText,
   el('div', { class: 'play-actions sing-actions' }, startButton, el('div', { class: 'row' }, resetButton, againButton, skipButton)),
   notePanel,
+  songs.panel,
   scaleRow,
   el('section', { class: 'card' }, graph, scoreText),
   hint,
@@ -199,7 +221,6 @@ let view: View = 'free';
 let mic: { ctx: AudioContext; stream: MediaStream; analyser: AnalyserNode; buf: Float32Array<ArrayBuffer> } | null = null;
 let round: Round | null = null;
 let phrases: PhraseRound | null = null;
-let tones: OscillatorNode[] = [];
 let track = makeTracker();
 let lastTick = 0;
 let lastHeard = 0;
@@ -244,12 +265,13 @@ function showIdle(): void {
 
 function updateControls(): void {
   const on = mic !== null;
-  startButton.textContent = on ? 'Stop' : view === 'free' ? 'Start listening' : 'Start practice';
+  startButton.textContent = on ? 'Stop' : view === 'free' ? 'Start listening' : view === 'song' ? 'Start singing' : 'Start practice';
   startButton.classList.toggle('primary', !on);
   startButton.classList.toggle('danger', on);
   panel.classList.toggle('sing-on', on);
   resetButton.hidden = view !== 'free';
-  againButton.hidden = skipButton.hidden = view === 'free' || !on;
+  againButton.hidden = skipButton.hidden = view === 'free' || !on || (view === 'song' && !songs.lineByLine);
+  startButton.disabled = view === 'song' && !songs.ready;
 }
 
 function drawGraph(): void {
@@ -263,6 +285,7 @@ function drawGraph(): void {
   g.scale(ratio, ratio);
   const css = getComputedStyle(document.documentElement);
   const color = (name: string): string => css.getPropertyValue(`--${name}`).trim();
+  if (songs.draw(g, w, h, color)) return;
   if (round) center = round.target;
   if (phrases) {
     const midis = phrases.notes.map((n) => n.midi);
@@ -270,28 +293,25 @@ function drawGraph(): void {
   }
   const y = (midi: number): number => h / 2 - ((midi - center) * h) / 16;
   const x = (i: number): number => 32 + (i * (w - 34)) / TRACE_LENGTH;
-  const inScale = scale();
 
-  g.font = '12px system-ui';
-  g.textBaseline = 'middle';
-  for (let m = Math.ceil(center - 8); m <= center + 8; m++) {
-    if (!inScale.includes(pitchClass(m))) continue;
-    const target = round?.target === m;
-    g.lineWidth = target ? 14 : 1;
-    g.globalAlpha = target ? 0.3 : 1;
-    g.strokeStyle = color(target ? 'perfect' : 'border');
-    g.beginPath();
-    g.moveTo(30, y(m));
-    g.lineTo(w, y(m));
-    g.stroke();
-    g.globalAlpha = 1;
-    g.fillStyle = color('muted');
-    g.fillText(nameOf(m), 8, y(m));
-  }
+  drawNoteLines(g, w, h, y, scale(), color, nameOf, round?.target);
 
   if (phrases) {
     const { notes, phase, at } = phrases;
-    drawHighway(g, w, y, color, nameOf, { notes, phase, trace: phrases.trace, t: performance.now() - at });
+    const t = performance.now() - at;
+    const still = phase === 'done';
+    drawHighway(g, w, h, y, color, {
+      bars: notes.map((n, i): Bar => {
+        const judged = still || (phase === 'sing' && (isHit(n) || isPast(i, t)));
+        const state = !judged ? 'ahead' : isHit(n) ? 'hit' : 'missed';
+        return { start: i * BEAT_MS, length: NOTE_MS, midi: n.midi, label: nameOf(n.midi), state };
+      }),
+      trace: phrases.trace,
+      t: still ? null : t,
+      from: still ? -200 : t - 1.1 * BEAT_MS,
+      to: still ? PHRASE_MS : t + 3.1 * BEAT_MS,
+      playing: phase === 'listen',
+    });
     return;
   }
 
@@ -317,7 +337,7 @@ function resetScore(): void {
   drawGraph();
 }
 
-// ---------- Sing a song ----------
+// ---------- Free singing ----------
 
 /** Judges a held note against the key and shows it. */
 function judge(r: Reading): Verdict {
@@ -357,29 +377,6 @@ function freeTick(now: number, hz: number | null): void {
 }
 
 // ---------- Practice notes ----------
-
-function stopTones(): void {
-  for (const tone of tones) tone.stop();
-  tones = [];
-}
-
-/** Plays a note for `ms`, `delayMs` from now. */
-function playTone(ctx: AudioContext, midi: number, ms: number, delayMs = 0): void {
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  const t = ctx.currentTime + delayMs / 1000;
-  const end = t + ms / 1000;
-  osc.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(7), new Float32Array([0, 1, 0.6, 0.4, 0.25, 0.12, 0.06])));
-  osc.frequency.value = 440 * 2 ** ((midi - 69) / 12);
-  gain.gain.setValueAtTime(0, t);
-  gain.gain.linearRampToValueAtTime(0.35, t + 0.04);
-  gain.gain.setValueAtTime(0.35, end - 0.2);
-  gain.gain.linearRampToValueAtTime(0, end);
-  osc.connect(gain).connect(ctx.destination);
-  osc.start(t);
-  osc.stop(end + 0.05);
-  tones.push(osc);
-}
 
 function startRound(): void {
   const notes = buildRound(scale(), Number(voiceSelect.value), ROUND);
@@ -597,13 +594,14 @@ function finishPhrases(p: PhraseRound): void {
 function tick(now: number): void {
   if (!mic) return;
   requestAnimationFrame(tick);
-  if (now - lastTick < TICK_MS) return;
+  if (now - lastTick < (view === 'song' ? SONG_TICK_MS : TICK_MS)) return;
   const dt = Math.min(200, now - lastTick);
   lastTick = now;
   mic.analyser.getFloatTimeDomainData(mic.buf);
   const hz = detectPitch(mic.buf, mic.ctx.sampleRate);
   if (round) practiceTick(round, now, dt, hz);
   else if (phrases) phraseTick(phrases, now, dt, hz);
+  else if (view === 'song') songs.tick(now, dt, hz);
   else freeTick(now, hz);
   if (!mic) return; // the round just ended; its last graph stays
   trace = trace.slice(-TRACE_LENGTH);
@@ -646,13 +644,14 @@ async function start(): Promise<void> {
     lastTick = performance.now();
     if (view === 'practice') startRound();
     else if (view === 'phrase') startPhrases();
+    else if (view === 'song') songs.start(ctx);
     requestAnimationFrame(tick);
   } catch (err) {
     stream?.getTracks().forEach((t) => t.stop());
     void ctx?.close();
     errorText.textContent = micError(err);
   }
-  startButton.disabled = false;
+  updateControls();
 }
 
 function stop(): void {
@@ -661,7 +660,8 @@ function stop(): void {
   mic = null;
   round = null;
   phrases = null;
-  tones = [];
+  stopTones();
+  songs.stop();
   stream.getTracks().forEach((t) => t.stop());
   void ctx.close();
   keepAwake(false);
@@ -680,14 +680,17 @@ function showView(next: View): void {
     button.tabIndex = id === view ? 0 : -1;
   }
   panel.setAttribute('aria-labelledby', `tab-${view}`);
+  keySetup.hidden = notePanel.hidden = view === 'song';
+  songs.setup.hidden = songs.panel.hidden = view !== 'song';
   voiceField.hidden = view === 'free';
   holdBar.hidden = view !== 'practice';
-  panel.classList.toggle('sing-phrase', view === 'phrase');
+  panel.classList.toggle('sing-phrase', view === 'phrase' || view === 'song');
   hint.textContent = HINTS[view];
   errorText.textContent = '';
   updateControls();
   resetScore();
   showIdle();
+  songs.showIdle();
 }
 
 startButton.addEventListener('click', () => {
@@ -698,10 +701,12 @@ resetButton.addEventListener('click', resetScore);
 againButton.addEventListener('click', () => {
   if (round?.phase === 'sing') playNote(round);
   if (phrases?.phase === 'sing') playPhrase(phrases);
+  songs.repeat();
 });
 skipButton.addEventListener('click', () => {
   if (round && round.phase !== 'gap') endNote(round, false, 'Skipped');
   if (phrases && phrases.phase !== 'done') endPhrase(phrases, performance.now(), true);
+  songs.skip();
 });
 for (const select of [keySelect, modeSelect]) {
   select.addEventListener('change', () => {
@@ -724,3 +729,4 @@ window.addEventListener('pagehide', stop);
 loadPrefs();
 drawScale();
 showView('free');
+songs.init();

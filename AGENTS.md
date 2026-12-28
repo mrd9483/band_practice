@@ -10,7 +10,8 @@ Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns 
 ## Pages
 
 - `index.html` (`src/main.ts`) is the drum trainer; `vocals.html` (`src/singing/main.ts`) is Vocals, the singing pitch trainer. Both are build inputs in `vite.config.ts` and share `src/style.css` and the top bar links in `src/ui/topbar.ts`.
-- Vocals: `pitch.ts` detects and smooths the pitch, `notes.ts` has scales, spelling and practice rounds. The Five notes tab plays a phrase and has it sung back in time: timing in `phrase.ts`, scrolling graph in `highway.ts`. It has no account, history or API; only key, scale and voice are stored in the browser.
+- Vocals: `pitch.ts` detects and smooths the pitch, `notes.ts` has scales, spelling and practice rounds. The Five notes tab plays a phrase and has it sung back in time: timing in `phrase.ts`, scrolling graph in `highway.ts`. It has no account, history or API; key, scale, voice, songs and song options are stored in the browser.
+- Songs tab (`songView.ts`): UltraStar files, parsed by `ultrastar.ts`, scored by `songRun.ts`, kept as text in local storage by `songStore.ts`. The repository and site are public: never commit real songs, not even as test data; tests use made-up notes. Song notes can be under 200 ms, so songs read raw pitches (median of 3) every 25 ms instead of using `makeTracker`.
 
 ## Backend (Neon)
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPhrase, buildRound, KEYS, noteNames, octaveFree, pitchClass, scaleOf } from './notes';
+import { buildPhrase, buildRound, detectKey, KEYS, noteNames, octaveFree, pitchClass, scaleOf } from './notes';
 
 const spelled = (key: number, mode: 'major' | 'minor'): string => scaleOf(key, mode).map((p) => noteNames(key, mode)[p]).join(' ');
 
@@ -42,5 +42,13 @@ describe.each([['buildRound', buildRound], ['buildPhrase', buildPhrase]] as cons
         }
       }
     }
+  });
+});
+
+describe('detectKey', () => {
+  const tune = (...midis: number[]) => midis.map((midi) => ({ midi, length: 1 }));
+  it('finds the key of a melody', () => {
+    expect(detectKey(tune(62, 64, 66, 67, 69, 69, 71, 69, 67, 66, 64, 62, 62))).toEqual({ key: 2, mode: 'major' });
+    expect(detectKey(tune(69, 71, 72, 74, 76, 76, 72, 69, 68, 69, 69))).toEqual({ key: 9, mode: 'minor' });
   });
 });

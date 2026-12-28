@@ -62,3 +62,30 @@ export function buildPhrase(scale: readonly number[], low: number, count: number
   const pool = voiceNotes(scale, low);
   return walk(pool, Math.floor(random() * pool.length), 4, count, random);
 }
+
+/** How strongly each scale degree is felt in a key (Krumhansl and Kessler), from the root up. */
+const PROFILE: Record<Mode, readonly number[]> = {
+  major: [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88],
+  minor: [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17],
+};
+
+/** The key that best fits a melody: first by how much of it lies in the scale, then by feel. `length` weighs each note. */
+export function detectKey(notes: readonly { midi: number; length: number }[]): { key: number; mode: Mode } {
+  const weights = new Array<number>(12).fill(0);
+  for (const n of notes) weights[pitchClass(n.midi)] += n.length;
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  const size = Math.hypot(...weights.map((w) => w - total / 12)) || 1;
+  let best = { key: 0, mode: 'major' as Mode, fit: -Infinity };
+  for (const mode of ['major', 'minor'] as const) {
+    const average = PROFILE[mode].reduce((a, b) => a + b, 0) / 12;
+    const spread = Math.hypot(...PROFILE[mode].map((p) => p - average));
+    for (let key = 0; key < 12; key++) {
+      const scale = scaleOf(key, mode);
+      const inScale = weights.reduce((sum, w, pc) => sum + (scale.includes(pc) ? w : 0), 0) / total;
+      const feel = weights.reduce((sum, w, pc) => sum + w * (PROFILE[mode][pitchClass(pc - key)] - average), 0) / (spread * size);
+      const fit = 10 * inScale + feel;
+      if (fit > best.fit) best = { key, mode, fit };
+    }
+  }
+  return { key: best.key, mode: best.mode };
+}

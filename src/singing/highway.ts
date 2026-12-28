@@ -1,4 +1,6 @@
-import { BEAT_MS, isHit, isPast, NOTE_MS, PHRASE_MS, type SungNote } from './phrase';
+import { pitchClass } from './notes';
+
+export type Color = (name: string) => string;
 
 export interface TracePoint {
   t: number;
@@ -7,51 +9,89 @@ export interface TracePoint {
   color: string;
 }
 
+export interface Bar {
+  /** Milliseconds, on the same clock as `Highway.t`. */
+  start: number;
+  length: number;
+  midi: number;
+  label: string;
+  /** 'free': not scored. */
+  state: 'ahead' | 'hit' | 'missed' | 'free';
+}
+
 export interface Highway {
-  notes: readonly SungNote[];
+  bars: readonly Bar[];
   trace: readonly (TracePoint | null)[];
-  /** Current time in the phrase. */
-  t: number;
-  /** 'listen': notes only light up; 'sing': they turn into hits and misses; 'done': the whole phrase, standing still. */
-  phase: 'listen' | 'sing' | 'done';
+  /** Time at the now line, or null for a still picture without one. */
+  t: number | null;
+  /** Time span shown. */
+  from: number;
+  to: number;
+  /** True while the app plays the notes, which light up. */
+  playing: boolean;
 }
 
 const LEFT = 32;
-/** Time shown before and after the now line. */
-const BEHIND_MS = 1.1 * BEAT_MS;
-const AHEAD_MS = 3.1 * BEAT_MS;
+const BAR_HEIGHT = 22;
 
-/** Draws the phrase as bars that scroll towards the now line, with the sung pitch over them. */
+/** Draws a named line for every note of the scale within `h`. */
+export function drawNoteLines(
+  g: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  y: (midi: number) => number,
+  scale: readonly number[],
+  color: Color,
+  nameOf: (midi: number) => string,
+  target?: number,
+): void {
+  g.font = '12px system-ui';
+  g.textBaseline = 'middle';
+  for (let m = 0; m <= 127; m++) {
+    if (!scale.includes(pitchClass(m)) || y(m) < 0 || y(m) > h) continue;
+    const hit = target === m;
+    g.lineWidth = hit ? 14 : 1;
+    g.globalAlpha = hit ? 0.3 : 1;
+    g.strokeStyle = color(hit ? 'perfect' : 'border');
+    g.beginPath();
+    g.moveTo(30, y(m));
+    g.lineTo(w, y(m));
+    g.stroke();
+    g.globalAlpha = 1;
+    g.fillStyle = color('muted');
+    g.fillText(nameOf(m), 8, y(m));
+  }
+}
+
+const FILL: Record<Bar['state'], string> = { ahead: 'blue', hit: 'perfect', missed: 'missed', free: 'border' };
+
+/** Draws notes as bars that scroll towards the now line, with the sung pitch over them. */
 export function drawHighway(
   g: CanvasRenderingContext2D,
   w: number,
+  h: number,
   y: (midi: number) => number,
-  color: (name: string) => string,
-  nameOf: (midi: number) => string,
-  { notes, trace, t, phase }: Highway,
+  color: Color,
+  { bars, trace, t, from, to, playing }: Highway,
 ): void {
-  const from = phase === 'done' ? -200 : t - BEHIND_MS;
-  const to = phase === 'done' ? PHRASE_MS : t + AHEAD_MS;
-  const h = g.canvas.clientHeight;
   const x = (ms: number): number => LEFT + ((ms - from) / (to - from)) * (w - LEFT);
-  const barHeight = 22;
 
   g.save();
   g.beginPath();
   g.rect(LEFT, 0, w - LEFT, h);
   g.clip();
 
-  notes.forEach((note, i) => {
-    const start = i * BEAT_MS;
-    const sounding = phase !== 'done' && t >= start && t < start + NOTE_MS;
-    const judged = phase === 'done' || (phase === 'sing' && (isHit(note) || isPast(i, t)));
-    const fill = judged ? (isHit(note) ? 'perfect' : 'missed') : sounding && phase === 'listen' ? 'accent' : 'blue';
-    const left = x(start);
-    const width = x(start + NOTE_MS) - left;
-    g.fillStyle = color(fill);
+  g.font = '700 14px system-ui';
+  for (const bar of bars) {
+    if (bar.start + bar.length < from || bar.start > to) continue;
+    const sounding = t !== null && t >= bar.start && t < bar.start + bar.length;
+    const judged = bar.state === 'hit' || bar.state === 'missed';
+    const left = x(bar.start);
+    const width = Math.max(4, x(bar.start + bar.length) - left);
+    g.fillStyle = color(sounding && playing ? 'accent' : FILL[bar.state]);
     g.globalAlpha = judged ? 0.55 : 1;
     g.beginPath();
-    g.roundRect(left, y(note.midi) - barHeight / 2, width, barHeight, 7);
+    g.roundRect(left, y(bar.midi) - BAR_HEIGHT / 2, width, BAR_HEIGHT, Math.min(7, width / 2));
     g.fill();
     g.globalAlpha = 1;
     if (sounding) {
@@ -59,12 +99,13 @@ export function drawHighway(
       g.lineWidth = 2;
       g.stroke();
     }
-    g.fillStyle = color('text');
-    g.font = '700 14px system-ui';
-    g.fillText(nameOf(note.midi), left + 8, y(note.midi) + 1);
-  });
+    if (bar.label && g.measureText(bar.label).width + 8 <= width) {
+      g.fillStyle = color('text');
+      g.fillText(bar.label, left + Math.min(8, (width - g.measureText(bar.label).width) / 2), y(bar.midi) + 1);
+    }
+  }
 
-  if (phase !== 'done') {
+  if (t !== null) {
     g.strokeStyle = color('accent');
     g.lineWidth = 3;
     g.beginPath();

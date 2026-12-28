@@ -619,13 +619,37 @@ tr.selected td { background: var(--card-2); box-shadow: inset 0 -2px 0 var(--sky
 .sing-phrase .sing-note { font-size: 3rem; }
 .sing-phrase .sing-verdict { font-size: 1.2rem; }
 .sing-phrase :is(.sing-meter, .sing-ends), .sing-phrase .sing-scale { display: none; }
+/* Four tabs need their own row sooner than the drums' three. */
+@media (max-width: 800px) {
+  .topbar:has(.sing-tabs) { grid-template-columns: 1fr auto; }
+  .sing-tabs { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
+  .sing-tabs button { flex: 1 1 auto; padding: 8px 4px; white-space: nowrap; }
+}
 @media (max-width: 640px) {
-  .sing-tabs button { flex: 1 1 auto; padding: 8px 4px; font-size: 0.85rem; white-space: nowrap; }
+  .sing-tabs { padding: 3px; gap: 0; }
+  .sing-tabs button { font-size: 0.82rem; }
   .sing-phrase.sing-on { gap: 10px; }
   .sing-phrase.sing-on .sing-setup { display: none; }
+  .song-lyric { font-size: 1.35rem; }
   .sing-phrase.sing-on .play-button { height: 48px; }
   .sing-phrase.sing-on .card:has(.sing-graph) { padding: 10px; }
   .sing-phrase .sing-graph { height: 300px; }
 }
 .sing-score { margin: 12px 0 0; }
 .sing-score:empty { display: none; }
+
+/* Songs: choosing one, and its words while singing. */
+.song-setup { margin: 0; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+/* Out of the way while singing, so the words and the graph fit on screen. */
+.sing-on .song-setup { display: none; }
+.song-setup select { width: 100%; }
+.song-setup .fields { margin: 0; }
+.song-setup .hint { margin: 0; }
+.song-setup .hint:empty { display: none; }
+.song-setup textarea { width: 100%; padding: 10px; background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font: 0.9rem ui-monospace, monospace; resize: vertical; }
+.song-lyric { min-height: 1.4em; font-size: 1.7rem; font-weight: 700; line-height: 1.4; white-space: pre-wrap; }
+.song-lyric span { color: var(--text); }
+.song-lyric .hit { color: var(--perfect); }
+.song-lyric .missed { color: var(--missed); }
+.song-lyric .now { color: var(--accent); }
+.song-next { min-height: 1.5em; color: var(--muted); }
