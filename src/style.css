@@ -34,7 +34,14 @@ body { margin: 0; }
   padding: 14px 0; background: var(--bg); border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.15rem; color: var(--sky); }
-.brand span:last-child { color: var(--text); }
+.app-name { color: var(--text); white-space: nowrap; }
+/* Without room for it next to the tabs, the logo and the page links are enough. */
+@media (max-width: 1160px) { .app-name { display: none; } }
+.page-switch a { border-radius: 999px; padding: 6px 14px; color: var(--muted); font-size: 1rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+.page-switch a:hover { color: var(--text); }
+.page-switch a[aria-current] { background: var(--blue); color: #fff; }
+.page-switch a:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+.brand[inert] .page-switch { opacity: 0.4; }
 .tabs { display: flex; gap: 4px; padding: 4px; background: var(--card); border: 1px solid var(--border); border-radius: 999px; }
 .tabs button {
   border: 0; border-radius: 999px; padding: 8px 20px; background: transparent; color: var(--muted); font-weight: 600;
@@ -61,6 +68,13 @@ body { margin: 0; }
   .tabs { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; }
   .tabs button { flex: 1; padding: 8px 10px; }
   .settings-button span:last-child, .account-text strong { display: none; }
+  .brand > .icon { display: none; }
+  .page-switch a { padding: 6px 12px; }
+}
+/* No room for the account text next to the page links: the avatar and its status dot say it. */
+@media (max-width: 480px) {
+  .account-text, .account-button:disabled { display: none; }
+  .account-button:not(.signed-out) { padding: 4px; }
 }
 
 /* Input: what the player plays with, its setup, and a pad that lights up for every hit. */
@@ -575,3 +589,43 @@ tr.selected td { background: var(--card-2); box-shadow: inset 0 -2px 0 var(--sky
 .trigger-slider input { width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
 .trigger-slider small { display: block; }
 .trigger-setup .check { color: inherit; font-size: 0.9rem; }
+
+/* Vocals. Verdict colours are the drums' result colours. */
+.sing-setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
+.sing-actions { flex-direction: column; align-items: center; gap: 12px; }
+/* Keeps its height while empty, so the page doesn't jump when a round starts or ends. */
+.sing-actions .row { min-height: 38px; }
+.sing-panel { --verdict: var(--text); text-align: center; border-width: 2px; }
+.sing-panel.perfect { --verdict: var(--perfect); border-color: var(--perfect); }
+.sing-panel.early { --verdict: var(--early); border-color: var(--early); }
+.sing-panel.missed { --verdict: var(--missed); border-color: var(--missed); }
+.sing-note { font-size: 6.5rem; line-height: 1.1; font-weight: 800; }
+.sing-verdict { font-size: 1.6rem; font-weight: 700; color: var(--verdict); }
+.sing-detail { min-height: 1.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sing-meter { position: relative; height: 30px; margin: 18px 0 6px; background: var(--card-2); border-radius: 8px; }
+/* The on-pitch zone: 30 cents either side, on a meter of 50 each way. */
+.sing-meter::before { content: ''; position: absolute; left: 20%; width: 60%; height: 100%; background: var(--perfect); opacity: 0.2; }
+.sing-needle { position: absolute; top: 0; left: 50%; width: 6px; height: 100%; margin-left: -3px; border-radius: 3px; background: var(--text); transition: left 150ms; }
+.sing-ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.85rem; }
+.sing-hold { height: 10px; margin-top: 14px; border-radius: 5px; background: var(--card-2); overflow: hidden; }
+.sing-hold-fill { height: 100%; width: 0; background: var(--perfect); }
+.sing-scale { display: flex; flex-wrap: wrap; gap: 8px; }
+.sing-scale span { flex: 1; min-width: 34px; padding: 8px 0; text-align: center; font-weight: 600; color: var(--muted); background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+.sing-scale .on { background: var(--sky); border-color: transparent; color: #10292c; }
+.sing-graph { display: block; width: 100%; height: 220px; background: var(--card-2); border-radius: 8px; }
+/* Five notes: the scrolling bars are what you watch, so the rest shrinks to keep them on screen. */
+.sing-phrase .sing-graph { height: 340px; }
+.sing-phrase .sing-panel { padding: 8px 16px; }
+.sing-phrase .sing-note { font-size: 3rem; }
+.sing-phrase .sing-verdict { font-size: 1.2rem; }
+.sing-phrase :is(.sing-meter, .sing-ends), .sing-phrase .sing-scale { display: none; }
+@media (max-width: 640px) {
+  .sing-tabs button { flex: 1 1 auto; padding: 8px 4px; font-size: 0.85rem; white-space: nowrap; }
+  .sing-phrase.sing-on { gap: 10px; }
+  .sing-phrase.sing-on .sing-setup { display: none; }
+  .sing-phrase.sing-on .play-button { height: 48px; }
+  .sing-phrase.sing-on .card:has(.sing-graph) { padding: 10px; }
+  .sing-phrase .sing-graph { height: 300px; }
+}
+.sing-score { margin: 12px 0 0; }
+.sing-score:empty { display: none; }

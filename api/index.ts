@@ -20,7 +20,7 @@ const list = (value: string | undefined): string[] =>
 const allowedOrigins = list(process.env.ALLOWED_ORIGINS);
 /** The dev server, on whichever port was free. Every route still needs an allowed user's token. */
 const LOCAL_ORIGIN = /^http:\/\/localhost:\d+$/;
-/** Neon Auth user ids allowed to use the API; anyone else who signs in with GitHub gets 403. */
+/** Neon Auth user ids allowed to use the API; anyone else who signs in gets 403. */
 const allowedUserIds = new Set(list(process.env.ALLOWED_USER_IDS));
 
 const pool = new Pool({ connectionString: databaseUrl, max: 5 });

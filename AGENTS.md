@@ -1,14 +1,21 @@
-# Drum Practice (drum timing trainer)
+# Band Practice (drum timing and singing pitch trainer)
+
+Called Drum Practice until 5.1. The repository, the live address, the Neon project and the browser storage keys keep their old names on purpose: renaming them would break links, sign-in or saved data.
 
 Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns of 1 to 4 measures with accents, timing and intensity scoring, charts, history with cloud sync.
 
 - Live: https://mrd9483.github.io/drum_practice/ (GitHub Pages, deployed by `.github/workflows/pages.yml` on push to `main`; `VITE_BASE=/drum_practice/` in `vite.config.ts`).
 - Checks: `npm run typecheck` (app + `tsconfig.node.json` for `api/` and `neon.ts`), `npm test`, `npm run build`.
 
+## Pages
+
+- `index.html` (`src/main.ts`) is the drum trainer; `vocals.html` (`src/singing/main.ts`) is Vocals, the singing pitch trainer. Both are build inputs in `vite.config.ts` and share `src/style.css` and the top bar links in `src/ui/topbar.ts`.
+- Vocals: `pitch.ts` detects and smooths the pitch, `notes.ts` has scales, spelling and practice rounds. The Five notes tab plays a phrase and has it sung back in time: timing in `phrase.ts`, scrolling graph in `highway.ts`. It has no account, history or API; only key, scale and voice are stored in the browser.
+
 ## Backend (Neon)
 
 - Project `drum-practice` (`twilight-sky-78285272`), region `aws-us-east-2`, branch `main`; services declared in `neon.ts`; linked via `.neon`.
-- Auth: Neon Managed Better Auth, GitHub OAuth only (email/password and shared Google are disabled). Trusted domain: `https://mrd9483.github.io`; localhost allowed.
+- Auth: Neon Managed Better Auth, Google and GitHub OAuth with our own OAuth apps (email/password and Neon's shared Google keys are not used). Signing in with the other provider should reach the same user only when both have the same verified email; a different email is a new user id, which `ALLOWED_USER_IDS` must list. Trusted domain: `https://mrd9483.github.io`; localhost allowed.
 - API: Neon Function `api/index.ts` (Hono). Verifies the Neon Auth JWT, allows only user ids in `ALLOWED_USER_IDS` (403 otherwise), stores sessions in the `sessions` table and saved patterns in `patterns` (`api/schema.sql`, apply with `npm run db:migrate`). The browser never talks to Postgres; no Data API.
 - The `plans` table (lesson plans, removed in 5.0) is unused; its rows are kept on purpose.
 - CORS allows the origins in `neon.ts` plus `http://localhost` on any port (Vite moves to the next port when 5173 is taken).

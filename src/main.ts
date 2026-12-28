@@ -1,7 +1,7 @@
 import './style.css';
 import { KitSession, type HitEvent, type SessionConfig, type Voice } from './engine';
 import { compareKick, isAccented, traceFromSummary } from './analysis';
-import { CloudSync, mergeHistories, type SyncState } from './cloud/sync';
+import { CloudSync, mergeHistories, type SignInProvider, type SyncState } from './cloud/sync';
 import {
   addHistoryEntry,
   compareKey,
@@ -52,6 +52,7 @@ import { renderBests, renderLadder } from './ui/progressViews';
 import { LiveView, type LiveCounts } from './ui/live';
 import { renderHistoryResults, renderResultSummary } from './ui/results';
 import { SavedPatterns } from './ui/savedPatterns';
+import { brand, icon } from './ui/topbar';
 import { TriggerPanel } from './ui/triggerPanel';
 import { PatternStore } from './patternStore';
 import { patternNames } from './patterns';
@@ -63,17 +64,6 @@ import { keepAwake } from './wakeLock';
 const app = document.getElementById('app');
 if (!app) throw new Error('#app missing');
 
-/** Static inline icons (decorative). */
-function icon(markup: string): HTMLSpanElement {
-  const span = el('span', { class: 'icon', 'aria-hidden': 'true' });
-  span.innerHTML = markup;
-  return span;
-}
-const LOGO_SVG =
-  '<svg viewBox="0 0 32 32" width="30" height="30"><path d="M10 28 15 4h2l5 24Z" fill="currentColor" opacity=".25"/>' +
-  '<path d="M7 28h18" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>' +
-  '<path d="M16 24 22.5 8" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round"/>' +
-  '<circle cx="21" cy="12" r="2.6" fill="var(--accent)"/></svg>';
 const GEAR_SVG =
   '<svg viewBox="0 0 20 20" width="18" height="18"><path fill="none" stroke="currentColor" stroke-width="1.6" ' +
   'stroke-linejoin="round" d="M8.6 2h2.8l.4 2.2 1.6.9 2.1-.8 1.4 2.4-1.7 1.5v1.6l1.7 1.5-1.4 2.4-2.1-.8-1.6.9-.4 2.2H8.6' +
@@ -168,7 +158,10 @@ ladderThreshold.value = readKey(LADDER_KEY) ?? '90';
 // Settings
 const accountStatus = el('p', { class: 'account-status', role: 'status' });
 const retryButton = el('button', { type: 'button' }, 'Try again');
-const signInButton = el('button', { type: 'button', class: 'primary' }, 'Sign in with GitHub');
+const signInButtons: Record<SignInProvider, HTMLButtonElement> = {
+  google: el('button', { type: 'button', class: 'primary' }, 'Sign in with Google'),
+  github: el('button', { type: 'button', class: 'primary' }, 'Sign in with GitHub'),
+};
 const signOutButton = el('button', { type: 'button' }, 'Sign out');
 const deleteAllButton = el('button', { type: 'button', class: 'danger' }, 'Delete all sessions');
 
@@ -260,7 +253,7 @@ const accountSection = el(
   {},
   el('h3', {}, 'Account'),
   accountStatus,
-  el('div', { class: 'row' }, signInButton, retryButton, signOutButton),
+  el('div', { class: 'row' }, ...Object.values(signInButtons), retryButton, signOutButton),
 );
 settingsDialog.append(
   el(
@@ -294,11 +287,14 @@ const panel = (id: TabId, ...children: HTMLElement[]): HTMLElement => {
   return node;
 };
 
+/** Logo and the links to the app's other pages. */
+const pageLinks = brand('drums');
+
 app.append(
   el(
     'header',
     { class: 'topbar' },
-    el('div', { class: 'brand' }, icon(LOGO_SVG), el('span', {}, 'Drum Practice')),
+    pageLinks,
     tabList,
     el('div', { class: 'topbar-actions' }, accountButton, settingsButton),
   ),
@@ -519,7 +515,8 @@ function showSyncState(s: SyncState): void {
   const off = s.status === 'off';
   accountSection.hidden = off;
   accountButton.hidden = off;
-  signInButton.hidden = s.status === 'checking' || (s.userName !== null && s.status !== 'error');
+  const hideSignIn = s.status === 'checking' || (s.userName !== null && s.status !== 'error');
+  for (const button of Object.values(signInButtons)) button.hidden = hideSignIn;
   signOutButton.hidden = s.userName === null;
   retryButton.hidden = s.status !== 'unreachable';
   const waiting = s.pending ? `${s.pending} session${s.pending === 1 ? '' : 's'} waiting to upload` : '';
@@ -554,15 +551,14 @@ function showSyncState(s: SyncState): void {
   accountStatus.replaceChildren(...(name ? [el('strong', {}, `Signed in as ${name}`), el('br')] : []), text);
 }
 
-function signIn(): void {
-  sync.signIn().catch((err: unknown) => alert(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`));
+function signIn(provider: SignInProvider): void {
+  sync.signIn(provider).catch((err: unknown) => alert(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`));
 }
 showSyncState(sync.current);
-signInButton.addEventListener('click', signIn);
-accountButton.addEventListener('click', () => {
-  if (sync.signedIn) settingsDialog.showModal();
-  else signIn();
-});
+signInButtons.google.addEventListener('click', () => signIn('google'));
+signInButtons.github.addEventListener('click', () => signIn('github'));
+// Signed in or not, the account section at the top of Settings has what's needed.
+accountButton.addEventListener('click', () => settingsDialog.showModal());
 retryButton.addEventListener('click', () => void sync.retry());
 signOutButton.addEventListener('click', () => void sync.signOut());
 void sync.start();
@@ -782,6 +778,8 @@ function updateControls(): void {
   savedPatterns.setDisabled(active);
   calibration.setBlocked(active);
   tapButton.classList.toggle('armed', session !== null);
+  // Leaving the page would throw the take away.
+  pageLinks.inert = active || calibration.running;
   keepAwake(active || calibration.running);
 }
 

@@ -12,7 +12,7 @@ Work on phase 1 only until I say to move on.
 - `drum_trainer.ino`: Nano firmware. Starting point for phase 1, and the reference for detection logic and protocol in phase 2.
 - `drum_trainer.html`: standalone page using Web Serial. Starting point for the page in both phases.
 
-The sketch runs on the real Nano and piezo, tried with the Drum Practice app on an Android phone over USB (December 26, 2026).
+The sketch runs on the real Nano and piezo, tried with the Band Practice app on an Android phone over USB (December 26, 2026).
 
 ## Phase 1 hardware: Nano
 Classic Nano 3.0 clone: ATmega328PB, 16 MHz, 5 V, 2 KB RAM, FTDI FT232R USB (0403:6001). Board `arduino:avr:nano:cpu=atmega328old` (old bootloader). I'm on a Mac.
@@ -43,7 +43,7 @@ The box:
 - saves sessions to LittleFS, so nothing is lost if the phone locks or disconnects
 
 ## Rules
-- The board owns the clock. It plays the click and timestamps the hits. The page never plays its own click. This is for the standalone page: with the Drum Practice app, the app plays the metronome, the box's click stays off, and the box still timestamps the hits.
+- The board owns the clock. It plays the click and timestamps the hits. The page never plays its own click. This is for the standalone page: with the Band Practice app, the app plays the metronome, the box's click stays off, and the box still timestamps the hits.
 - Schedule each click from the previous scheduled time, never with `delay()`, so tempo can't drift.
 - Keep serial, network and storage work from delaying hit detection.
 - ESP32: keep click timing and hit detection on one core and Wi-Fi on the other. Never write flash or send network data from the hit detection path. Queue it.

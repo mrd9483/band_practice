@@ -20,6 +20,9 @@ export interface SyncState {
   message: string | null;
 }
 
+/** Sign-in services, each set up as an OAuth provider in Neon Auth. */
+export type SignInProvider = 'google' | 'github';
+
 const RETRY_MS = 30_000;
 const PENDING_KEY = 'metro-practice.pending.v1';
 /** Most queued sessions kept while signed out; older ones stay in local history only. */
@@ -43,7 +46,7 @@ export function mergeHistories(cloud: readonly HistoryEntry[], local: readonly H
 }
 
 /**
- * Sign-in (GitHub via Neon Auth) and upload of saved sessions. Sessions are always saved
+ * Sign-in (Google or GitHub via Neon Auth) and upload of saved sessions. Sessions are always saved
  * locally first and queued; the queue uploads once signed in and online, and survives
  * reloads. `onCloudHistory` receives the account's sessions after each successful sync.
  */
@@ -81,7 +84,7 @@ export class CloudSync {
     return this.state.userName !== null;
   }
 
-  /** Restores the session (also after returning from GitHub) and syncs if signed in. */
+  /** Restores the session (also after returning from Google or GitHub) and syncs if signed in. */
   async start(): Promise<void> {
     if (!this.auth) return this.emit({});
     let user;
@@ -102,8 +105,10 @@ export class CloudSync {
     return this.signedIn ? this.sync() : this.start();
   }
 
-  async signIn(): Promise<void> {
-    await this.auth?.signIn.social({ provider: 'github', callbackURL: window.location.href });
+  /** Leaves for the provider's sign-in page; throws when that can't start. */
+  async signIn(provider: SignInProvider): Promise<void> {
+    const result = await this.auth?.signIn.social({ provider, callbackURL: window.location.href });
+    if (result?.error) throw new Error(result.error.message);
   }
 
   async signOut(): Promise<void> {
@@ -209,7 +214,7 @@ export class CloudSync {
       if (err instanceof ApiError && err.status === 401) {
         this.emit({ status: 'error', message: 'Your sign-in expired. Sign in again to upload.' });
       } else if (err instanceof ApiError && err.status === 403) {
-        this.emit({ status: 'error', message: 'This GitHub account isn’t allowed to save sessions here.' });
+        this.emit({ status: 'error', message: 'This account isn’t allowed to save sessions here.' });
       } else if (err instanceof ApiError) {
         this.emit({ status: 'error', message: `Sync failed (${err.status}). It will retry with your next session.` });
       } else {
