@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 
-// GitHub Pages serves the app from /drum_practice/; local dev and preview use /.
+// GitHub Pages serves the app from /band_practice/; local dev and preview use /.
 export default defineConfig({
   base: process.env.VITE_BASE ?? '/',
   // Two pages: the drum trainer and Vocals.

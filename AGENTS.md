@@ -1,10 +1,10 @@
 # Band Practice (drum timing and singing pitch trainer)
 
-Called Drum Practice until 5.1. The repository, the live address, the Neon project and the browser storage keys keep their old names on purpose: renaming them would break links, sign-in or saved data.
+Called Drum Practice until 5.1. The Neon project and the browser storage keys keep their old names on purpose: renaming the keys would lose saved data. The repository and live address were `drum_practice` until December 27, 2026; the old address no longer works.
 
 Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns of 1 to 4 measures with accents, timing and intensity scoring, charts, history with cloud sync.
 
-- Live: https://mrd9483.github.io/drum_practice/ (GitHub Pages, deployed by `.github/workflows/pages.yml` on push to `main`; `VITE_BASE=/drum_practice/` in `vite.config.ts`).
+- Live: https://mrd9483.github.io/band_practice/ (GitHub Pages, deployed by `.github/workflows/pages.yml` on push to `main`; `VITE_BASE=/band_practice/` in `vite.config.ts`).
 - Checks: `npm run typecheck` (app + `tsconfig.node.json` for `api/` and `neon.ts`), `npm test`, `npm run build`.
 
 ## Pages

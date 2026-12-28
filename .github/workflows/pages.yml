@@ -27,7 +27,7 @@ jobs:
       - run: npm test
       - run: npm run build
         env:
-          VITE_BASE: /drum_practice/
+          VITE_BASE: /band_practice/
           # Public values (sign-in service and API addresses), set as repository variables.
           VITE_NEON_AUTH_URL: ${{ vars.VITE_NEON_AUTH_URL }}
           VITE_API_URL: ${{ vars.VITE_API_URL }}
