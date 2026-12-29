@@ -1,13 +1,16 @@
 import './style.css';
 import { KitSession, type HitEvent, type SessionConfig, type Voice } from './engine';
-import { compareKick, isAccented, traceFromSummary } from './analysis';
+import { compareKick, isAccented, type SessionTrace, type TraceHit } from './analysis';
+import { checkEvery, Coach } from './coach';
 import { CloudSync, mergeHistories, type SignInProvider, type SyncState } from './cloud/sync';
 import {
   addHistoryEntry,
   compareKey,
+  entryGrade,
   makeHistoryEntry,
   MAX_HISTORY,
   sameSettings,
+  withCentred,
   type HistoryEntry,
 } from './history';
 import { groupKey, personalBests, sessionGroups, tempoLadder } from './progress';
@@ -152,7 +155,7 @@ const showSelect = el('select', { 'aria-label': 'Sessions to show' });
 const bestsBody = el('div');
 const ladderBody = el('div');
 const LADDER_KEY = 'metro-practice.ladder-threshold.v1';
-const ladderThreshold = el('input', { type: 'number', min: '50', max: '100', step: '1', 'aria-label': 'Perfect % for the tempo ladder' });
+const ladderThreshold = el('input', { type: 'number', min: '50', max: '100', step: '1', 'aria-label': 'Share of measures held for the tempo ladder, in %' });
 ladderThreshold.value = readKey(LADDER_KEY) ?? '90';
 
 // Settings
@@ -375,7 +378,7 @@ app.append(
           'div',
           { class: 'row spread' },
           el('h2', {}, 'Tempo ladder'),
-          el('label', { class: 'field inline' }, el('span', {}, 'Perfect at least'), ladderThreshold, el('span', {}, '%')),
+          el('label', { class: 'field inline' }, el('span', {}, 'Held at least'), ladderThreshold, el('span', {}, '% of measures')),
         ),
         ladderBody,
       ),
@@ -481,7 +484,32 @@ const sync = new CloudSync(showSyncState, (cloud) => {
   saveHistory(history.slice(0, MAX_HISTORY));
   showHistory();
   void patternStore.refresh();
+  void fillCentred();
 });
+/** Sessions looked up by fillCentred on this page, whether or not that worked. */
+const lookedUp = new Set<string>();
+
+/**
+ * Sessions uploaded before 6.2 were saved without centred results, and the cloud list has no
+ * per-hit data to work them out from. Fetches each once and keeps the results in this browser.
+ */
+async function fillCentred(): Promise<void> {
+  const ids = history.flatMap((e) => (e.id && !e.trace && !e.centred?.hold && !lookedUp.has(e.id) ? [e.id] : []));
+  if (ids.length === 0) return;
+  for (const id of ids) lookedUp.add(id);
+  const found = new Map<string, HistoryEntry['centred']>();
+  for (let i = 0; i < ids.length; i += 5) {
+    const batch = await Promise.all(ids.slice(i, i + 5).map((id) => sync.fetchSession(id)));
+    for (const full of batch) if (full?.id) found.set(full.id, withCentred(full).centred);
+  }
+  history = history.map((e) => {
+    const centred = e.id && !e.trace ? found.get(e.id) : undefined;
+    return centred ? { ...e, centred } : e;
+  });
+  saveHistory(history.slice(0, MAX_HISTORY));
+  showHistory();
+}
+
 const patternStore = new PatternStore(sync, () => {
   savedPatterns.render();
   updateControls();
@@ -733,7 +761,12 @@ let session: KitSession | null = null;
 let sessionConfig: SessionConfig | null = null;
 /** Name of the saved pattern being played, fixed at Start. */
 let sessionPattern: string | undefined;
-let counts: LiveCounts = { perfect: 0, early: 0, late: 0, extra: 0, missed: 0 };
+let counts: LiveCounts = { hit: 0, missed: 0, extra: 0 };
+/** The session's hits so far, for the coach's occasional word. */
+let sessionHits: TraceHit[] = [];
+let coach: Coach | null = null;
+/** Measures on the live strip so far. */
+let stripMeasures = 0;
 /** Offsets fixed at Start: what this session subtracts from its hits, shown and saved with it. */
 let sessionOffsets: InputOffsets = offsets;
 /** Input kind of every hit the session accepted. */
@@ -865,7 +898,9 @@ async function arm(): Promise<void> {
   sessionConfig = lengthMeasures === undefined ? base : { ...base, lengthMeasures };
   session = new KitSession(sessionConfig);
   sessionPattern = savedPatterns.currentName;
-  counts = { perfect: 0, early: 0, late: 0, extra: 0, missed: 0 };
+  counts = { hit: 0, missed: 0, extra: 0 };
+  sessionHits = [];
+  stripMeasures = 0;
   sessionOffsets = offsets;
   sessionKinds = [];
   const lengthOption = LENGTH_OPTIONS.find((o) => String(o.seconds) === lengthSelect.value);
@@ -874,6 +909,12 @@ async function arm(): Promise<void> {
     lengthMeasures !== undefined && dropOutToggle.checked && metronomeToggle.checked
       ? Math.floor(lengthMeasures / 2)
       : null;
+  coach = new Coach(
+    sessionDrop === null || lengthMeasures === undefined
+      ? null
+      : { from: sessionDrop, to: returnMeasureFor(lengthMeasures, sessionDrop) ?? Infinity },
+    checkEvery(session.measureMs),
+  );
   const lengthText =
     lengthMeasures === undefined || !lengthOption
       ? ''
@@ -957,8 +998,9 @@ function finish(endedEarly: boolean): void {
     showTab('progress');
     void openSession(entry);
   });
-  const kick = compareKick(traceFromSummary(summary, cfg));
-  playResult.replaceChildren(renderResultSummary(summary, endedEarly, kick), el('div', { class: 'row' }, fullAnalysis));
+  const grade = entryGrade(entry);
+  const kick = grade && compareKick(grade.clickTrace);
+  playResult.replaceChildren(...(grade ? [renderResultSummary(grade, endedEarly, kick)] : []), el('div', { class: 'row' }, fullAnalysis));
   playResult.hidden = false;
   // Signed in, the list holds the whole account; only the copy in this browser is capped.
   history = addHistoryEntry(history, entry, sync.signedIn ? Infinity : MAX_HISTORY);
@@ -966,6 +1008,14 @@ function finish(endedEarly: boolean): void {
   showHistory();
   sync.queue(entry);
 }
+
+/** The running session as the coach reads it. */
+const sessionTrace = (): SessionTrace => ({
+  stepsPerMeasure: (sessionConfig as SessionConfig).beatsPerMeasure * (sessionConfig as SessionConfig).subdivision,
+  toleranceMs: (sessionConfig as SessionConfig).toleranceMs,
+  hits: sessionHits,
+  missed: [],
+});
 
 function frame(): void {
   rafId = requestAnimationFrame(frame);
@@ -993,10 +1043,21 @@ function frame(): void {
   live.setCountdown(end === null ? null : end - Math.max(now, session.gridOrigin as number));
   live.setNotice(dropNotice(measure));
   const patternMs = session.measureMs * (sessionConfig.measures ?? 1);
-  form.setPlayhead(sinceOrigin < 0 ? null : Math.floor((elapsed % patternMs) / session.stepMs));
+  // No click, no moving highlight either: it would give the beat away.
+  const clickOff = measure !== null && coach?.isQuiet(measure);
+  form.setPlayhead(sinceOrigin < 0 || clickOff ? null : Math.floor((elapsed % patternMs) / session.stepMs));
   const missed = session.missedSoFar(now);
   if (missed > counts.missed) live.showMiss();
   counts.missed = missed;
+  const word = measure === null ? null : coach?.update(measure, sessionTrace);
+  if (word) live.showWord(word);
+  // Half a beat after the bar line, so a late last note isn't shown as missed first.
+  const halfBeat = session.measureMs / sessionConfig.beatsPerMeasure / 2;
+  const finished = Math.floor((sinceOrigin - halfBeat) / session.measureMs);
+  if (coach && finished > stripMeasures) {
+    stripMeasures = finished;
+    live.setStrip(coach.latest(finished, { ...sessionTrace(), missed: session.summary().missedNotes }));
+  }
   live.setCounts(counts);
 }
 
@@ -1029,7 +1090,8 @@ function handleHit(rawTimeMs: number, kind: InputKind, voice: Voice, velocity?: 
   if (!event) return; // e.g. a stray hit during the count-in
   sessionKinds.push(kind);
   showSessionOffset(kind);
-  counts[event.result]++;
+  counts[event.result === 'extra' ? 'extra' : 'hit']++;
+  sessionHits.push({ ...event, result: event.anchor ? 'anchor' : event.result });
   const stepsPerMeasure = Math.round(session.measureMs / session.stepMs);
   live.showHit(event, isAccented(sessionConfig?.accents, event, stepsPerMeasure));
   live.setCounts(counts);

@@ -27,10 +27,11 @@ export interface SessionTrace {
   accents?: boolean[];
 }
 
-export type DriftVerdict = 'steady' | 'dragging' | 'rushing' | 'insufficient';
+export type DriftVerdict = 'steady' | 'wandering' | 'dragging' | 'rushing' | 'insufficient';
 
 export const VERDICT_LABEL: Record<DriftVerdict, string> = {
   steady: 'Steady',
+  wandering: 'Wandering: ahead and behind in turns',
   dragging: 'Drifting later (dragging) toward the end',
   rushing: 'Drifting earlier (rushing) toward the end',
   insufficient: 'Not enough hits',
@@ -56,7 +57,6 @@ export interface DriftAnalysis {
 }
 
 export const MIN_HITS_FOR_VERDICT = 6;
-export const ROLLING_WINDOW = 8;
 
 /** Musical position in measures, e.g. measure 2 step 4 of 8 → 2.5. */
 export const position = (p: NotePos, stepsPerMeasure: number): number =>
@@ -75,6 +75,13 @@ export function scoredHits(trace: SessionTrace): TraceHit[] {
   return trace.hits.filter(isScored).sort((a, b) => position(a, s) - position(b, s));
 }
 
+export function median(values: readonly number[]): number {
+  if (values.length === 0) return Number.NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 const mean = (values: readonly number[]): number =>
   values.reduce((sum, v) => sum + v, 0) / values.length;
 
@@ -91,18 +98,6 @@ export function regressionSlope(xs: readonly number[], ys: readonly number[]): n
   return den === 0 ? 0 : num / den;
 }
 
-/** Trailing mean over up to `window` values ending at each index. */
-export function rollingAverage(values: readonly number[], window = ROLLING_WINDOW): number[] {
-  const out: number[] = [];
-  let sum = 0;
-  for (let i = 0; i < values.length; i++) {
-    sum += values[i];
-    if (i >= window) sum -= values[i - window];
-    out.push(sum / Math.min(i + 1, window));
-  }
-  return out;
-}
-
 /** Mean deviation of scored hits per measure, ascending by measure. */
 export function perMeasureMeans(hits: readonly TraceHit[]): MeasureMean[] {
   const groups = new Map<number, { sum: number; count: number }>();
@@ -116,6 +111,20 @@ export function perMeasureMeans(hits: readonly TraceHit[]): MeasureMean[] {
   return [...groups]
     .sort(([a], [b]) => a - b)
     .map(([measure, g]) => ({ measure, meanMs: g.sum / g.count, count: g.count }));
+}
+
+/** Fewest measures, and hits in each on average, to tell waves from the scatter of single hits. */
+const MIN_WAVE_MEASURES = 8;
+const MIN_WAVE_HITS = 4;
+
+/** How far the measures' averages swing around the overall trend (standard deviation), or 0 when that can't be told. */
+function waveSize(perMeasure: readonly MeasureMean[], scored: number): number {
+  if (perMeasure.length < MIN_WAVE_MEASURES || scored / perMeasure.length < MIN_WAVE_HITS) return 0;
+  const xs = perMeasure.map((m) => m.measure);
+  const ys = perMeasure.map((m) => m.meanMs);
+  const slope = regressionSlope(xs, ys);
+  const [mx, my] = [mean(xs), mean(ys)];
+  return Math.sqrt(mean(ys.map((y, i) => (y - my - slope * (xs[i] - mx)) ** 2)));
 }
 
 export function analyzeDrift(trace: SessionTrace): DriftAnalysis {
@@ -139,8 +148,10 @@ export function analyzeDrift(trace: SessionTrace): DriftAnalysis {
   const firstThirdMeanMs = mean(devs.slice(0, third));
   const lastThirdMeanMs = mean(devs.slice(devs.length - third));
   const differenceMs = lastThirdMeanMs - firstThirdMeanMs;
+  // Swinging back and forth: a first/last third difference no bigger than the swings isn't a trend.
+  const waves = waveSize(perMeasure, hits.length);
   const verdict: DriftVerdict =
-    differenceMs > thresholdMs ? 'dragging' : differenceMs < -thresholdMs ? 'rushing' : 'steady';
+    waves > thresholdMs && Math.abs(differenceMs) < 2 * waves ? 'wandering' : differenceMs > thresholdMs ? 'dragging' : differenceMs < -thresholdMs ? 'rushing' : 'steady';
   return {
     verdict,
     scoredHits: hits.length,
@@ -416,7 +427,7 @@ export interface DropoutSplit extends Dropout {
   withoutDrift: DriftAnalysis;
 }
 
-function partStats(hits: readonly TraceHit[], missed: number): PartStats {
+export function partStats(hits: readonly TraceHit[], missed: number): PartStats {
   let perfect = 0;
   let early = 0;
   let late = 0;

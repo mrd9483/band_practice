@@ -31,7 +31,7 @@ const MAX_PENDING = 500;
 /**
  * Cloud sessions plus local ones the cloud doesn't have (not uploaded yet, or saved before
  * sync existed), newest first. A local copy of an uploaded session wins when it still has
- * the per-hit data the cloud list omits.
+ * the per-hit data the cloud list omits, or centred results the cloud copy was saved without.
  */
 export function mergeHistories(cloud: readonly HistoryEntry[], local: readonly HistoryEntry[]): HistoryEntry[] {
   const localById = new Map(local.flatMap((e) => (e.id ? [[e.id, e] as const] : [])));
@@ -39,7 +39,7 @@ export function mergeHistories(cloud: readonly HistoryEntry[], local: readonly H
   return [
     ...cloud.map((e) => {
       const copy = e.id ? localById.get(e.id) : undefined;
-      return copy?.trace ? copy : e;
+      return copy?.trace || (copy?.centred?.hold && !e.centred?.hold) ? copy : e;
     }),
     ...local.filter((e) => !e.id || !cloudIds.has(e.id)),
   ].sort((a, b) => Date.parse(b.date) - Date.parse(a.date));

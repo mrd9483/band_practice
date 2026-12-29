@@ -7,10 +7,12 @@ import {
   analyzeKitIntensity,
   traceFromSummary,
   type Drum,
+  type Dropout,
   type NotePos,
   type SessionTrace,
   type TraceResult,
 } from './analysis';
+import { gradeTrace, type Grade, type Hold } from './grading';
 import { entryToken, fromSteps, MAX_MEASURES, TICKS_PER_BEAT } from './notation/pattern';
 
 /** One-letter result codes keep stored per-hit data compact. */
@@ -88,9 +90,17 @@ export interface HistoryEntry {
    * (`evennessPct`), which is read as the snare's.
    */
   evenness?: Partial<Record<Drum, number>>;
+  /**
+   * Results around the player's own usual timing (see grading.ts), for when the per-hit data they
+   * come from isn't here: the cloud list and older local entries leave it out.
+   */
+  centred?: CentredResults;
   /** Per-hit data; absent on old entries and stripped beyond the newest MAX_TRACED_HISTORY. */
   trace?: StoredTrace;
 }
+
+/** Notes and misses are the same as in the entry itself; the split between the results isn't. */
+export type CentredResults = Pick<HistoryEntry, 'perfect' | 'early' | 'late' | 'extra' | 'meanAbsDeviationMs' | 'evenness'> & { hold?: Hold };
 
 export const MAX_HISTORY = 500;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -173,7 +183,7 @@ export function makeHistoryEntry(
     const value = intensity[drum]?.evennessPct;
     if (value != null) evenness[drum] = Math.round(value * 10) / 10;
   }
-  return {
+  return withCentred({
     id: crypto.randomUUID(),
     date: date.toISOString(),
     bpm: config.bpm,
@@ -197,7 +207,7 @@ export function makeHistoryEntry(
     ...extras,
     ...(Object.keys(evenness).length === 0 ? {} : { evenness }),
     trace: encodeTrace(trace),
-  };
+  });
 }
 
 /** Settings that make two sessions comparable: tempo, pattern, meter and length. */
@@ -280,6 +290,62 @@ export function entryTrace(entry: HistoryEntry): SessionTrace | null {
   };
 }
 
+const grades = new WeakMap<HistoryEntry, Grade>();
+
+/** The session graded around the player's own usual timing, or null without per-hit data. */
+export function entryGrade(entry: HistoryEntry): Grade | null {
+  const known = grades.get(entry);
+  if (known) return known;
+  const trace = entryTrace(entry);
+  if (!trace) return null;
+  const grade = gradeTrace(trace, entry, entryDropout(entry));
+  grades.set(entry, grade);
+  return grade;
+}
+
+export const entryDropout = (entry: HistoryEntry): Dropout | null =>
+  entry.dropMeasure === undefined ? null : { dropMeasure: entry.dropMeasure, returnMeasure: entry.returnMeasure ?? null };
+
+function centredResults(entry: HistoryEntry): CentredResults | null {
+  const grade = entryGrade(entry);
+  if (!grade) return entry.centred ?? null;
+  const { perfect, early, late, extra, meanAbsDeviationMs } = grade.stats;
+  return {
+    perfect,
+    early,
+    late,
+    extra,
+    meanAbsDeviationMs,
+    hold: grade.hold,
+    ...(Object.keys(grade.evenness).length === 0 ? {} : { evenness: grade.evenness }),
+  };
+}
+
+/** How well the time was held, or null for sessions too old to tell. */
+export const entryHold = (entry: HistoryEntry): Hold | null => centredResults(entry)?.hold ?? null;
+
+/** The entry with its centred results saved alongside, so they outlast the per-hit data. */
+export function withCentred(entry: HistoryEntry): HistoryEntry {
+  const centred = centredResults(entry);
+  return centred ? { ...entry, centred } : entry;
+}
+
+/**
+ * The entry with the results to show: those around the player's own usual timing, or the saved
+ * click-based ones for sessions too old to have either per-hit data or centred results.
+ */
+export function shownEntry(entry: HistoryEntry): HistoryEntry {
+  const results = centredResults(entry);
+  if (!results) return entry;
+  const { hold: _hold, ...centred } = results;
+  const pct = (n: number): number => (entry.totalExpected === 0 ? 0 : Math.round((n / entry.totalExpected) * 1000) / 10);
+  return {
+    ...entry,
+    ...centred,
+    percent: { ...entry.percent, perfect: pct(centred.perfect), early: pct(centred.early), late: pct(centred.late) },
+  };
+}
+
 function isNumberTuple(v: unknown, len: number): v is unknown[] {
   return Array.isArray(v) && v.length >= len && v.slice(0, len).every((n) => Number.isFinite(n));
 }
@@ -350,6 +416,22 @@ function isEntry(v: unknown): v is HistoryEntry {
   return ['perfect', 'early', 'late', 'missed'].every((k) => typeof pr[k] === 'number');
 }
 
+function isCentred(v: unknown): v is CentredResults {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  if (!['perfect', 'early', 'late', 'extra', 'meanAbsDeviationMs'].every((k) => Number.isFinite(o[k]) && (o[k] as number) >= 0)) return false;
+  const hold = o.hold as Record<string, unknown> | null | undefined;
+  if (hold === null || (hold !== undefined && !['held', 'total', 'longest', 'longestFrom'].every((k) => Number.isInteger(hold[k]) && (hold[k] as number) >= 0))) {
+    return false;
+  }
+  return (
+    o.evenness === undefined ||
+    (typeof o.evenness === 'object' &&
+      o.evenness !== null &&
+      Object.entries(o.evenness).every(([d, n]) => (DRUMS as readonly string[]).includes(d) && Number.isFinite(n) && n >= 0 && n <= 100))
+  );
+}
+
 /** Parses stored history, dropping malformed entries. Returns newest first. */
 export function parseHistory(raw: string | null): HistoryEntry[] {
   if (!raw) return [];
@@ -365,6 +447,11 @@ export function parseHistory(raw: string | null): HistoryEntry[] {
     .map((e) => {
       if (e.trace === undefined || isStoredTrace(e.trace)) return e;
       const { trace: _corrupt, ...rest } = e;
+      return rest;
+    })
+    .map((e) => {
+      if (e.centred === undefined || isCentred(e.centred)) return e;
+      const { centred: _corrupt, ...rest } = e;
       return rest;
     })
     .map((e) => {
@@ -423,7 +510,7 @@ export function addHistoryEntry(
 ): HistoryEntry[] {
   return [entry, ...list].slice(0, max).map((e, i) => {
     if (i < maxTraced || e.trace === undefined) return e;
-    const { trace: _stripped, ...rest } = e;
+    const { trace: _stripped, ...rest } = withCentred(e);
     return rest;
   });
 }

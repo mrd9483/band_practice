@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { computeOffset, describeOffset, dominantKind, median, parseOffsets } from './calibration';
+import { median } from './analysis';
+import { computeOffset, describeOffset, dominantKind, parseOffsets } from './calibration';
 import { parseCountIn, parseVoice } from './prefs';
 
 const hit = (deviationMs: number, result: 'perfect' | 'early' | 'late' | 'extra' = 'perfect') => ({

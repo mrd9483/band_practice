@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { HistoryEntry } from './history';
 import { personalBests, sessionGroups, tempoLadder } from './progress';
 
-function entry(over: Partial<HistoryEntry> & { date: string }): HistoryEntry {
+/** `held`: measures held of 100, all in one run. */
+function entry({ held, ...over }: Partial<HistoryEntry> & { date: string; held?: number }): HistoryEntry {
+  const hold = held === undefined ? undefined : { held, total: 100, longest: held, longestFrom: 0 };
   return {
     bpm: 100,
     beatsPerMeasure: 4,
@@ -19,24 +21,24 @@ function entry(over: Partial<HistoryEntry> & { date: string }): HistoryEntry {
     measuresPlayed: 8,
     meanAbsDeviationMs: 20,
     percent: { perfect: 80, early: 10, late: 10, missed: 0 },
+    ...(hold ? { centred: { perfect: 32, early: 0, late: 0, extra: 0, meanAbsDeviationMs: over.meanAbsDeviationMs ?? 20, hold } } : {}),
     ...over,
   };
 }
-const pct = (perfect: number) => ({ perfect, early: 0, late: 100 - perfect, missed: 0 });
 
 describe('personalBests', () => {
   it('keeps the best of each measure per pattern + tempo, with when it was set', () => {
     const [bests, ...rest] = personalBests([
-      entry({ date: '2026-01-01T10:00:00Z', percent: pct(70), meanAbsDeviationMs: 12, evenness: { snare: 91 } }),
-      entry({ date: '2026-01-02T10:00:00Z', percent: pct(85), meanAbsDeviationMs: 18 }),
-      entry({ date: '2026-01-03T10:00:00Z', percent: pct(85), meanAbsDeviationMs: 15, evenness: { snare: 88, hihat: 80 } }),
+      entry({ date: '2026-01-01T10:00:00Z', held: 70, meanAbsDeviationMs: 12, evenness: { snare: 91 } }),
+      entry({ date: '2026-01-02T10:00:00Z', held: 85, meanAbsDeviationMs: 18 }),
+      entry({ date: '2026-01-03T10:00:00Z', held: 85, meanAbsDeviationMs: 15, evenness: { snare: 88, hihat: 80 } }),
     ]);
     expect(rest).toEqual([]);
     expect(bests).toMatchObject({
       key: '4× q @ 100 BPM',
       sessions: 3,
       // A tie keeps the first time it was reached.
-      perfectPct: { value: 85, date: '2026-01-02T10:00:00Z' },
+      longestHold: { value: 85, date: '2026-01-02T10:00:00Z' },
       meanDeviationMs: { value: 12, date: '2026-01-01T10:00:00Z' },
       // Each drum keeps its own best.
       evenness: {
@@ -49,12 +51,12 @@ describe('personalBests', () => {
 
   it('ignores stopped and very short sessions, and separates tempos', () => {
     const bests = personalBests([
-      entry({ date: '2026-01-01T10:00:00Z', percent: pct(99), endedEarly: true }),
-      entry({ date: '2026-01-02T10:00:00Z', percent: pct(99), totalExpected: 8 }),
-      entry({ date: '2026-01-03T10:00:00Z', percent: pct(75) }),
-      entry({ date: '2026-01-04T10:00:00Z', percent: pct(60), bpm: 120 }),
+      entry({ date: '2026-01-01T10:00:00Z', held: 99, endedEarly: true }),
+      entry({ date: '2026-01-02T10:00:00Z', held: 99, totalExpected: 8 }),
+      entry({ date: '2026-01-03T10:00:00Z', held: 75 }),
+      entry({ date: '2026-01-04T10:00:00Z', held: 60, bpm: 120 }),
     ]);
-    expect(bests.map((b) => [b.key, b.perfectPct.value, b.evenness])).toEqual([
+    expect(bests.map((b) => [b.key, b.longestHold?.value, b.evenness])).toEqual([
       ['4× q @ 120 BPM', 60, {}],
       ['4× q @ 100 BPM', 75, {}],
     ]);
@@ -63,13 +65,13 @@ describe('personalBests', () => {
 
 describe('tempoLadder', () => {
   const sessions = [
-    entry({ date: '2026-01-01T10:00:00Z', bpm: 90, percent: pct(95) }),
-    entry({ date: '2026-01-02T10:00:00Z', bpm: 100, percent: pct(91) }),
-    entry({ date: '2026-01-05T10:00:00Z', bpm: 100, percent: pct(93) }),
-    entry({ date: '2026-01-03T10:00:00Z', bpm: 110, percent: pct(84) }),
-    entry({ date: '2026-01-04T10:00:00Z', bpm: 120, percent: pct(70) }),
-    entry({ date: '2026-01-04T10:00:00Z', bpm: 140, percent: pct(99), endedEarly: true }),
-    entry({ date: '2026-01-06T10:00:00Z', pattern: '4× 8 8', bpm: 80, percent: pct(60) }),
+    entry({ date: '2026-01-01T10:00:00Z', bpm: 90, held: 95 }),
+    entry({ date: '2026-01-02T10:00:00Z', bpm: 100, held: 91 }),
+    entry({ date: '2026-01-05T10:00:00Z', bpm: 100, held: 93 }),
+    entry({ date: '2026-01-03T10:00:00Z', bpm: 110, held: 84 }),
+    entry({ date: '2026-01-04T10:00:00Z', bpm: 120, held: 70 }),
+    entry({ date: '2026-01-04T10:00:00Z', bpm: 140, held: 99, endedEarly: true }),
+    entry({ date: '2026-01-06T10:00:00Z', pattern: '4× 8 8', bpm: 80, held: 60 }),
   ];
 
   it('finds the fastest tempo at the threshold and the closest attempt above it', () => {
@@ -77,17 +79,17 @@ describe('tempoLadder', () => {
     expect(quarters).toMatchObject({
       pattern: '4× q',
       sessions: 5,
-      highest: { bpm: 100, perfectPct: 91, date: '2026-01-02T10:00:00Z' },
-      next: { bpm: 110, perfectPct: 84 },
+      highest: { bpm: 100, heldPct: 91, date: '2026-01-02T10:00:00Z' },
+      next: { bpm: 110, heldPct: 84 },
     });
-    expect(eighths).toMatchObject({ pattern: '4× 8 8', highest: null, next: { bpm: 80, perfectPct: 60 } });
+    expect(eighths).toMatchObject({ pattern: '4× 8 8', highest: null, next: { bpm: 80, heldPct: 60 } });
   });
 
   it('moves with the threshold', () => {
     expect(tempoLadder(sessions, 80)[0].highest?.bpm).toBe(110);
     expect(tempoLadder(sessions, 96).find((r) => r.pattern === '4× q')).toMatchObject({
       highest: null,
-      next: { bpm: 90, perfectPct: 95 },
+      next: { bpm: 90, heldPct: 95 },
     });
   });
 });

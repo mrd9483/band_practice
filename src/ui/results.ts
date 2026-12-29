@@ -18,7 +18,8 @@ import {
   type SessionTrace,
 } from '../analysis';
 import type { Summary } from '../engine';
-import { entryOffset, entryTrace, type HistoryEntry } from '../history';
+import type { Grade, MeasureState } from '../grading';
+import { entryDropout, entryGrade, entryOffset, shownEntry, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent, formatSignedMs } from '../format';
 import { describePattern, parsePattern } from '../notation/describe';
 import { StaffView, kitMeasures } from '../notation/staff';
@@ -34,33 +35,91 @@ type ResultCounts = Pick<
 const historyDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 /**
- * Compact scorecard for a session that just ended: perfect %, the result bars and a stats line;
- * `kick`: the kick-vs-hands comparison when the pattern had a kick line.
+ * Compact scorecard for a session that just ended: how well the time was held, the notes in one
+ * line and the band figures; `kick`: the kick-vs-hands comparison when the pattern had a kick line.
  */
-export function renderResultSummary(counts: ResultCounts, endedEarly: boolean, kick: KickComparison | null = null): HTMLElement {
+export function renderResultSummary(grade: Grade, endedEarly: boolean, kick: KickComparison | null = null): HTMLElement {
+  const { stats } = grade;
+  const played = stats.totalExpected - stats.missed;
   return el(
     'div',
     { class: 'result-summary' },
+    holdView(grade),
     el(
-      'div',
-      { class: 'score' },
-      el('strong', {}, formatPercent(counts.percent.perfect)),
-      el('span', {}, endedEarly ? 'perfect · stopped early' : 'perfect'),
+      'p',
+      { class: 'hint' },
+      `${played}${endedEarly ? '' : ` of ${stats.totalExpected}`} notes hit · ${stats.extra} extra${endedEarly ? ' · stopped early' : ''}`,
+      ...(kick ? [` · ${kickVerdict(kick)}`] : []),
     ),
+    bandFigures(grade),
+  );
+}
+
+const STATE_LABEL: Record<MeasureState, string> = {
+  held: 'held',
+  rushing: 'rushing',
+  dragging: 'dragging',
+  missed: 'missed a note',
+};
+
+/** The headline: measures held, the longest run, and every measure as a cell in its colour. */
+function holdView({ hold, measures }: Grade): HTMLElement {
+  const run =
+    hold.longest === 0
+      ? 'no measure held yet'
+      : `longest run: ${hold.longest} measure${hold.longest === 1 ? '' : 's'}` +
+        (hold.longest > 1 ? ` (from measure ${hold.longestFrom + 1})` : ` (measure ${hold.longestFrom + 1})`);
+  const shown = (Object.keys(STATE_LABEL) as MeasureState[]).filter((s) => measures.some((m) => m.state === s));
+  return el(
+    'div',
+    { class: 'hold' },
+    el('div', { class: 'score' }, el('strong', {}, `${hold.held} of ${hold.total}`), el('span', {}, 'measures held')),
     el(
       'div',
-      { class: 'score-detail' },
-      resultBars(counts),
+      { class: 'hold-detail' },
+      el('p', {}, run),
       el(
-        'p',
-        { class: 'hint' },
-        `${counts.totalExpected} notes · ${Math.round(counts.meanAbsDeviationMs)} ms off on average · ` +
-          `${counts.extra} extra hit${counts.extra === 1 ? '' : 's'}`,
+        'div',
+        { class: 'hold-strip', role: 'img', 'aria-label': `${hold.held} of ${hold.total} measures held, ${run}` },
+        ...measures.map((m) => el('span', { class: m.state, title: `Measure ${m.measure + 1}: ${STATE_LABEL[m.state]}` })),
       ),
-      ...(kick ? [el('p', { class: 'hint kick-summary' }, kickVerdict(kick))] : []),
+      el('p', { class: 'hold-key' }, ...shown.map((s) => el('span', {}, el('i', { class: s }), STATE_LABEL[s]))),
     ),
   );
 }
+
+/** What a band would notice: steadiness and tempo, and the constant offset, which isn't scored. */
+function bandFigures(grade: Grade): HTMLElement {
+  const offBy = Math.round(grade.centreMs);
+  const { tempo, steadinessMs } = grade;
+  const figure = (label: string, value: string, note: string): HTMLElement =>
+    el('div', { class: 'band-figure' }, el('span', { class: 'label' }, label), el('strong', {}, value), el('span', { class: 'note' }, note));
+  return el(
+    'div',
+    { class: 'band-figures' },
+    figure(
+      'Steadiness',
+      steadinessMs === null ? '—' : `${Math.round(steadinessMs)} ms`,
+      steadinessMs === null ? 'too few notes in a row to tell' : 'average change from one note to the next; lower is steadier',
+    ),
+    figure(
+      'Tempo hold',
+      tempo === null ? '—' : `${tempo.slowest.toFixed(1)}–${tempo.fastest.toFixed(1)} BPM`,
+      tempo === null ? 'needs at least 4 measures with enough notes' : 'the slowest and fastest you played, over any 4 measures',
+    ),
+    figure(
+      'Constant offset',
+      offBy === 0 ? '0 ms' : `${Math.abs(offBy)} ms ${offBy > 0 ? 'late' : 'early'}`,
+      'equipment delay or your feel; not scored',
+    ),
+  );
+}
+
+const clickScore = (grade: Grade): string =>
+  `Scored around your own usual timing. Against the ${isAnchored(grade) ? 'first hit' : 'click'} itself: ${formatPercent(grade.clickStats.percent.perfect)} perfect.`;
+
+/** Without a count-in, the first hit sets the grid. */
+const isAnchored = (grade: Grade): boolean => grade.trace.hits.some((h) => h.result === 'anchor');
 
 /** Results card for a saved session, headed with its pattern's name if it has one; the timing chart appears only if per-hit data was kept. */
 export function renderHistoryResults(entry: HistoryEntry, name: string | undefined): HTMLElement {
@@ -70,9 +129,9 @@ export function renderHistoryResults(entry: HistoryEntry, name: string | undefin
     `${name === undefined ? 'Session' : `“${name}”`} from ${date} — ${entry.bpm} BPM` +
       `${entry.lengthLabel ? `, ${entry.lengthLabel}` : ''}${entry.endedEarly ? ' (stopped)' : ''}`,
     applied ? formatAppliedOffset(applied) : 'not recorded',
-    entry,
-    entryTrace(entry),
-    entry.dropMeasure === undefined ? null : { dropMeasure: entry.dropMeasure, returnMeasure: entry.returnMeasure ?? null },
+    shownEntry(entry),
+    entryGrade(entry),
+    entryDropout(entry),
     patternBlock(entry),
   );
 }
@@ -117,7 +176,7 @@ function resultsCard(
   heading: string,
   offset: string,
   counts: ResultCounts,
-  trace: SessionTrace | null,
+  grade: Grade | null,
   dropout: Dropout | null,
   pattern: HTMLElement,
 ): HTMLElement {
@@ -138,10 +197,12 @@ function resultsCard(
     el('h3', {}, heading),
     el('p', { class: 'results-offset' }, `Offset: ${offset}`),
     pattern,
+    ...(grade ? [holdView(grade), bandFigures(grade), el('h4', { class: 'notes-heading' }, 'Note by note')] : []),
     bars,
+    ...(grade ? [el('p', { class: 'hint' }, clickScore(grade))] : []),
     stats,
-    trace
-      ? timingAnalysis(trace, dropout)
+    grade
+      ? timingAnalysis(grade, dropout)
       : el('p', { class: 'hint' }, 'No per-hit timing data was saved for this session.'),
   );
 }
@@ -310,7 +371,8 @@ function kickLine(trace: SessionTrace): HTMLElement[] {
   ];
 }
 
-function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLElement {
+function timingAnalysis(grade: Grade, dropout: Dropout | null): HTMLElement {
+  const { trace } = grade;
   const drift = analyzeDrift(trace);
   const intensity = analyzeKitIntensity(trace);
   // The legend hides chart series by toggling classes on this container.
@@ -324,7 +386,7 @@ function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLEleme
       el('strong', {}, VERDICT_LABEL[drift.verdict]),
     ),
     el('p', { class: 'drift-details' }, driftDetails(drift)),
-    deviationChart(trace, dropout),
+    deviationChart(trace, grade.centreMs, isAnchored(grade), dropout),
     measureStrip(trace, drift.perMeasure),
     chartLegend(
       container,
@@ -332,7 +394,7 @@ function timingAnalysis(trace: SessionTrace, dropout: Dropout | null): HTMLEleme
         [...trace.hits, ...trace.missed].some((p) => (p.voice ?? 'snare') === d),
       ),
     ),
-    ...kickLine(trace),
+    ...kickLine(grade.clickTrace),
     ...(Object.keys(intensity).length === 0 ? [] : intensitySection(trace, intensity, dropout)),
   );
   return container;

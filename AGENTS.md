@@ -13,6 +13,13 @@ Vite + TypeScript app: MIDI / piezo trigger box / Space input, notated patterns 
 - Vocals: `pitch.ts` detects and smooths the pitch, `notes.ts` has scales, spelling and practice rounds. The Five notes tab plays a phrase and has it sung back in time: timing in `phrase.ts`, scrolling graph in `highway.ts`. It has no account, history or API; key, scale, voice, songs and song options are stored in the browser.
 - Songs tab (`songView.ts`): UltraStar files, parsed by `ultrastar.ts`, scored by `songRun.ts`, kept as text in local storage by `songStore.ts`. The repository and site are public: never commit real songs, not even as test data; tests use made-up notes. Song notes can be under 200 ms, so songs read raw pitches (median of 3) every 25 ms instead of using `makeTracker`.
 
+## Scoring
+
+- Results shown are graded around the player's own usual timing, the median of the hits (`src/grading.ts`): a constant offset is latency or feel and isn't scored, drift is. The engine and the saved entry stay click-based; views go through `shownEntry` / `entryGrade` in `src/history.ts`, never `entry.percent` directly. `centred` stores the graded results for when the per-hit data is absent (cloud list, old local entries); `fillCentred` in `src/main.ts` fills it in for sessions uploaded before it existed.
+- The headline, history, bests and tempo ladder use measures held (`Hold` in `src/grading.ts`), not % perfect: a measure is held when nothing in it was missed and its average is within `offLimit` of the player's own, the same limit the coach uses. The note highlight on the staff is hidden while the metronome is dropped out, since it would give the beat away.
+- A hit clearly softer than a second one on the same note is treated as a bounce and becomes the extra. During play nothing judges single hits, because players chase the verdicts: `src/coach.ts` says good / rushing / dragging about every 8 seconds, from the player's own usual timing, and nothing about timing while the metronome is dropped out. Only misses and extras are flagged as they happen. The strip of the last five measures (`Coach.latest`) uses the same rule as the results, and stays neutral without the click.
+- The drift line averages two measures (one each side), not a number of hits, so it works alike for every pattern.
+
 ## Backend (Neon)
 
 - Project `drum-practice` (`twilight-sky-78285272`), region `aws-us-east-2`, branch `main`; services declared in `neon.ts`; linked via `.neon`.

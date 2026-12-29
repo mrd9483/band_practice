@@ -1,5 +1,5 @@
 import type { AppliedOffset } from './calibration';
-import type { HitEvent, HitResult } from './engine';
+import type { HitResult } from './engine';
 import type { InputKind } from './input';
 
 export const RESULT_LABEL: Record<HitResult, string> = {
@@ -15,21 +15,6 @@ export function formatSignedMs(ms: number): string {
   const r = Math.round(ms);
   if (r === 0) return '0 ms';
   return `${r > 0 ? '+' : MINUS}${Math.abs(r)} ms`;
-}
-
-/** Human description of a single hit, e.g. "+18 ms late (too slow)". */
-export function describeHit(e: HitEvent): string {
-  const abs = Math.abs(Math.round(e.deviationMs));
-  switch (e.result) {
-    case 'perfect':
-      return `Perfect (${formatSignedMs(e.deviationMs)})`;
-    case 'early':
-      return `${MINUS}${abs} ms early (too fast)`;
-    case 'late':
-      return `+${abs} ms late (too slow)`;
-    case 'extra':
-      return 'Extra hit (no note expected)';
-  }
 }
 
 /** Duration as m:ss, rounding up to whole seconds (a countdown reads 0:00 only at the end). */

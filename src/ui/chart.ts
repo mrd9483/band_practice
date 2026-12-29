@@ -2,11 +2,9 @@ import {
   DRUM_NAME,
   DRUMS,
   MAX_VELOCITY,
-  ROLLING_WINDOW,
   drumOf,
   intensityPoints,
   position,
-  rollingAverage,
   scoredHits,
   type Drum,
   type Dropout,
@@ -15,7 +13,9 @@ import {
   type SessionTrace,
   type TraceHit,
 } from '../analysis';
-import type { HistoryEntry } from '../history';
+import { driftLine } from '../grading';
+import { shownEntry, type HistoryEntry } from '../history';
+import { heldPct } from '../progress';
 import { RESULT_LABEL, formatSignedMs } from '../format';
 import { el } from './dom';
 
@@ -66,11 +66,14 @@ function xScale(trace: SessionTrace): XScale {
 
 const voiceNote = (p: { voice?: string }): string => (p.voice === 'kick' ? ' (kick)' : p.voice === 'hihat' ? ' (hi-hat)' : '');
 
-/** Marker of a hit at (cx, cy) in its drum's shape: hi-hat diamond, snare circle, kick square. */
+/** What the drift line averages over, as the legends put it. */
+const LINE_LABEL = 'Average over 2 measures';
+
+/** Small marker of a hit at (cx, cy) in its drum's shape: hi-hat diamond, snare circle, kick square. */
 function drumMark(drum: Drum, cx: number, cy: number, attrs: Record<string, string | number>, tip: SVGTitleElement): SVGElement {
-  if (drum === 'kick') return svg('rect', { ...attrs, x: cx - 4, y: cy - 4, width: 8, height: 8 }, tip);
-  if (drum === 'hihat') return svg('path', { ...attrs, d: `M${cx} ${cy - 5}L${cx + 5} ${cy}L${cx} ${cy + 5}L${cx - 5} ${cy}Z` }, tip);
-  return svg('circle', { ...attrs, cx, cy, r: 4 }, tip);
+  if (drum === 'kick') return svg('rect', { ...attrs, x: cx - 2.5, y: cy - 2.5, width: 5, height: 5 }, tip);
+  if (drum === 'hihat') return svg('path', { ...attrs, d: `M${cx} ${cy - 3.5}L${cx + 3.5} ${cy}L${cx} ${cy + 3.5}L${cx - 3.5} ${cy}Z` }, tip);
+  return svg('circle', { ...attrs, cx, cy, r: 2.75 }, tip);
 }
 
 /** Legend swatch class of each drum's marker shape. */
@@ -83,18 +86,28 @@ function hitLabel(h: TraceHit): string {
 }
 
 /**
- * Scatter of deviation (late up) against musical position, with tolerance band and rolling mean.
+ * How the timing moved around the player's own usual timing (late up): a line averaged over two
+ * measures with a band as wide as the hits spread around it, over small marks for the hits.
+ * `centreMs`: that average against the click, which is drawn as a faint line of its own.
+ * `anchored`: the grid was set by the first hit instead of a count-in.
  * `dropout`: where the metronome dropped out and came back, each marked with a vertical line; null = no drop-out.
  */
-export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HTMLElement {
+export function deviationChart(
+  trace: SessionTrace,
+  centreMs: number,
+  anchored: boolean,
+  dropout: Dropout | null,
+): HTMLElement {
   const H = 280;
   const TOP = 16;
   const BOTTOM = 30;
   const { x, first, last } = xScale(trace);
   const steps = trace.stepsPerMeasure;
   const scored = scoredHits(trace);
-  const maxAbs = Math.max(0, ...trace.hits.filter((h) => h.result !== 'anchor').map((h) => Math.abs(h.deviationMs)));
-  const range = Math.min(250, Math.max(100, 1.2 * maxAbs));
+  // Scaled to nearly all hits; the few furthest out are pinned to the edge, so they don't flatten the line.
+  const sizes = scored.map((h) => Math.abs(h.deviationMs)).sort((a, b) => a - b);
+  const most = sizes[Math.floor((sizes.length - 1) * 0.98)] ?? 0;
+  const range = Math.min(250, Math.max(60, 1.5 * trace.toleranceMs, 1.15 * most, Math.min(100, 1.3 * Math.abs(centreMs))));
   const y = (ms: number): number => TOP + ((range - ms) / (2 * range)) * (H - TOP - BOTTOM);
   const clampMs = (ms: number): number => Math.max(-range, Math.min(range, ms));
   const plotRight = W - RIGHT;
@@ -103,7 +116,7 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
     viewBox: `0 0 ${W} ${H}`,
     class: 'chart dev-chart',
     role: 'img',
-    'aria-label': 'Timing deviation per hit across the session',
+    'aria-label': 'Timing around your own usual timing across the session',
   });
 
   // Tolerance band.
@@ -118,7 +131,7 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
   for (let v = -Math.floor(range / step) * step; v <= range; v += step) {
     root.append(
       svg('line', { class: v === 0 ? 'zero' : 'grid', x1: LEFT, x2: plotRight, y1: y(v), y2: y(v) }),
-      svg('text', { class: 'tick', x: LEFT - 6, y: y(v) + 4, 'text-anchor': 'end' }, v === 0 ? '0' : formatSignedMs(v)),
+      svg('text', { class: 'tick', x: LEFT - 6, y: y(v) + 4, 'text-anchor': 'end' }, v === 0 ? 'usual' : formatSignedMs(v)),
     );
   }
   root.append(
@@ -129,7 +142,7 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
   // Measure gridlines and numbers.
   const every = labelEvery(last - first, 16);
   for (let m = first; m <= last; m++) {
-    root.append(svg('line', { class: 'grid measure', x1: x(m), x2: x(m), y1: TOP, y2: H - BOTTOM }));
+    if ((m - first) % every === 0) root.append(svg('line', { class: 'grid measure', x1: x(m), x2: x(m), y1: TOP, y2: H - BOTTOM }));
     if (m < last && (m - first) % every === 0) {
       root.append(
         svg('text', { class: 'tick', x: (x(m) + x(m + 1)) / 2, y: H - BOTTOM + 18, 'text-anchor': 'middle' }, String(m + 1)),
@@ -158,6 +171,16 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
     );
   }
 
+  // The click, as far from the player's average as they were from it.
+  const clickY = y(clampMs(-centreMs));
+  const gridName = anchored ? 'First hit' : 'Click';
+  const offBy = Math.round(centreMs);
+  root.append(
+    svg('line', { class: 'click-line', x1: LEFT, x2: plotRight, y1: clickY, y2: clickY }),
+    svg('text', { class: 'click-label', x: plotRight - 6, y: centreMs >= 0 ? clickY + 14 : clickY - 6, 'text-anchor': 'end' },
+      offBy === 0 ? `${gridName}: on your usual timing` : `${gridName}: you’re usually ${Math.abs(offBy)} ms ${offBy > 0 ? 'late' : 'early'}`),
+  );
+
   // Missed notes on the zero line.
   for (const miss of trace.missed) {
     const cx = x(position(miss, steps));
@@ -165,19 +188,6 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
     root.append(
       svg('path', { class: `miss ${drumOf(miss)}`, d: `M${cx - 4} ${cy - 4}L${cx + 4} ${cy + 4}M${cx - 4} ${cy + 4}L${cx + 4} ${cy - 4}` },
         title(`Measure ${miss.measure + 1}, step ${miss.step + 1}${voiceNote(miss)}: missed`)),
-    );
-  }
-
-  // Rolling average of scored hits, one line per drum (one drum's offset would otherwise saw-tooth another's).
-  const drums = (['hihat', 'snare', 'kick'] as const).filter((d) => scored.some((h) => drumOf(h) === d));
-  for (const drum of drums) {
-    const line = scored.filter((h) => drumOf(h) === drum);
-    if (line.length < 2) continue;
-    const avg = rollingAverage(line.map((h) => h.deviationMs));
-    const points = line.map((h, i) => `${x(position(h, steps)).toFixed(1)},${y(clampMs(avg[i])).toFixed(1)}`);
-    const name = drums.length > 1 ? `${DRUM_NAME[drum]} rolling average` : 'Rolling average';
-    root.append(
-      svg('polyline', { class: `rolling ${drum}`, points: points.join(' ') }, title(`${name} (${ROLLING_WINDOW} hits)`)),
     );
   }
 
@@ -199,6 +209,23 @@ export function deviationChart(trace: SessionTrace, dropout: Dropout | null): HT
       root.append(drumMark(drumOf(h), cx, y(h.deviationMs), { class: `dot ${drumOf(h)} ${cls}` }, title(hitLabel(h))));
     }
   }
+  // The drift line of each drum (one drum's offset would otherwise saw-tooth another's), over the hits.
+  const drums = DRUMS.filter((d) => scored.some((h) => drumOf(h) === d));
+  for (const drum of drums) {
+    const points = driftLine(
+      scored.filter((h) => drumOf(h) === drum).map((h) => ({ at: position(h, steps), value: h.deviationMs })),
+    );
+    if (points.length < 2) continue;
+    const edge = (sign: 1 | -1): string[] =>
+      points.map((p) => `${x(p.at).toFixed(1)},${y(clampMs(p.mean + sign * p.spread)).toFixed(1)}`);
+    const cls = drums.length > 1 ? drum : 'only';
+    const name = drums.length > 1 ? `${DRUM_NAME[drum]}: ` : '';
+    root.append(
+      svg('polygon', { class: `spread ${cls}`, points: [...edge(1), ...edge(-1).reverse()].join(' ') }),
+      svg('polyline', { class: `rolling ${cls}`, points: points.map((p) => `${x(p.at).toFixed(1)},${y(clampMs(p.mean)).toFixed(1)}`).join(' ') },
+        title(`${name}${LINE_LABEL.toLowerCase()}; the band is how far your hits spread around it`)),
+    );
+  }
   return el('div', { class: 'chart-wrap' }, root);
 }
 
@@ -207,7 +234,7 @@ const EVEN_BAND_PCT = 10;
 
 /**
  * Intensity of each hit as % above/below its own drum's average (the middle line; snare
- * accents and other notes each have their own), with a rolling average per drum and an
+ * accents and other notes each have their own), with a two-measure average per drum and an
  * "even" band; aligned with the deviation chart. Marks have their drum's shape; accented snare
  * hits are triangles. Drop-out points are marked like there. Has its own clickable legend.
  */
@@ -263,7 +290,7 @@ export function intensityChart(
 
   const every = labelEvery(last - first, 16);
   for (let m = first; m <= last; m++) {
-    root.append(svg('line', { class: 'grid measure', x1: x(m), x2: x(m), y1: TOP, y2: H - BOTTOM }));
+    if ((m - first) % every === 0) root.append(svg('line', { class: 'grid measure', x1: x(m), x2: x(m), y1: TOP, y2: H - BOTTOM }));
     if (m < last && (m - first) % every === 0) {
       root.append(
         svg('text', { class: 'tick', x: (x(m) + x(m + 1)) / 2, y: H - BOTTOM + 18, 'text-anchor': 'middle' }, String(m + 1)),
@@ -277,12 +304,15 @@ export function intensityChart(
   }
 
   const kit = drums.length > 1;
+  const lines: SVGElement[] = []; // drawn last, over the hits
   for (const { drum, points: line } of byDrum) {
     if (line.length < 2) continue;
-    const avg = rollingAverage(line.map((p) => p.levelPct));
-    const coords = line.map((p, i) => `${x(position(p.hit, steps)).toFixed(1)},${y(avg[i]).toFixed(1)}`);
-    const name = kit ? `${DRUM_NAME[drum]} rolling average` : 'Rolling average';
-    root.append(svg('polyline', { class: `rolling ${drum}`, points: coords.join(' ') }, title(`${name} (${ROLLING_WINDOW} hits)`)));
+    const avg = driftLine(line.map((p) => ({ at: position(p.hit, steps), value: p.levelPct })));
+    const coords = avg.map((p) => `${x(p.at).toFixed(1)},${y(p.mean).toFixed(1)}`);
+    lines.push(
+      svg('polyline', { class: `rolling ${kit ? drum : 'only'}`, points: coords.join(' ') },
+        title(`${kit ? `${DRUM_NAME[drum]}: ` : ''}${LINE_LABEL.toLowerCase()}`)),
+    );
   }
   for (const { drum, points: line } of byDrum) {
     for (const { hit: h, accent, levelPct: p } of line) {
@@ -296,11 +326,12 @@ export function intensityChart(
       );
       root.append(
         accent
-          ? svg('path', { class: `${cls} accent`, d: `M${cx} ${cy - 5}L${cx + 5} ${cy + 4}L${cx - 5} ${cy + 4}Z` }, tip)
+          ? svg('path', { class: `${cls} accent`, d: `M${cx} ${cy - 4}L${cx + 4} ${cy + 3}L${cx - 4} ${cy + 3}Z` }, tip)
           : drumMark(drum, cx, cy, { class: cls }, tip),
       );
     }
   }
+  root.append(...lines);
   // The legend toggles `hide-i-…` classes on this wrapper (the timing chart's legend uses its own keys).
   const wrap = el('div', { class: 'chart-wrap intensity' }, root);
   const accentDrum = drums.find((d) => analyses[d]?.accents && analyses[d]?.others);
@@ -322,7 +353,7 @@ export function intensityChart(
         series: [
           ...(kit
             ? drums.map((d) => ({ key: `i-${d}-avg`, swatch: `rolling ${d}`, label: `${DRUM_NAME[d]} avg` }))
-            : [{ key: 'i-avg', swatch: 'rolling', label: `Rolling avg (${ROLLING_WINDOW} hits)` }]),
+            : [{ key: 'i-avg', swatch: 'rolling', label: LINE_LABEL }]),
           { key: 'i-band', swatch: 'band', label: `Within ±${EVEN_BAND_PCT}% of the average` },
         ],
       },
@@ -331,7 +362,7 @@ export function intensityChart(
   return wrap;
 }
 
-/** Bars of mean deviation per measure, aligned under the deviation chart. */
+/** Bars of each measure's mean distance from the player's average, aligned under the deviation chart. */
 export function measureStrip(trace: SessionTrace, perMeasure: readonly MeasureMean[]): HTMLElement {
   const H = 72;
   const mid = H / 2;
@@ -357,7 +388,7 @@ export function measureStrip(trace: SessionTrace, perMeasure: readonly MeasureMe
     const cls = Math.round(m.meanMs) === 0 ? 'perfect' : m.meanMs > 0 ? 'late' : 'early';
     root.append(
       svg('rect', { class: `mbar ${cls}`, x: x0 + 1, y: m.meanMs > 0 ? mid - h : mid, width, height: Math.max(1, h) },
-        title(`Measure ${m.measure + 1}: mean ${formatSignedMs(m.meanMs)} over ${m.count} hit${m.count === 1 ? '' : 's'}`)),
+        title(`Measure ${m.measure + 1}: ${formatSignedMs(m.meanMs)} from your usual timing, over ${m.count} hit${m.count === 1 ? '' : 's'}`)),
     );
   }
   return el('div', { class: 'chart-wrap' }, root);
@@ -414,7 +445,7 @@ const HIDDEN_BY_DEFAULT: readonly string[] = ['extra'];
 /**
  * Clickable legend for the deviation chart inside `scope`, in three rows: timing (the colour
  * of every mark, whatever the drum), drums (the shape of each drum's marks) and lines (one
- * rolling average per drum, the perfect zone). `drums`: the drums the session had, in kit
+ * two-measure average per drum with its spread, the click, the perfect zone). `drums`: the drums the session had, in kit
  * order; with a single drum the Drums row is left out. Extra hits start hidden.
  */
 export function chartLegend(scope: HTMLElement, drums: readonly Drum[]): HTMLElement {
@@ -436,7 +467,9 @@ export function chartLegend(scope: HTMLElement, drums: readonly Drum[]): HTMLEle
       series: [
         ...(kit
           ? drums.map((d) => ({ key: `${d}-avg`, swatch: `rolling ${d}`, label: `${DRUM_NAME[d]} avg` }))
-          : [{ key: 'avg', swatch: 'rolling', label: `Rolling avg (${ROLLING_WINDOW} hits)` }]),
+          : [{ key: 'avg', swatch: 'rolling', label: LINE_LABEL }]),
+        { key: 'spread', swatch: 'spread', label: 'Spread of your hits' },
+        { key: 'click', swatch: 'click', label: 'Click' },
         { key: 'band', swatch: 'band', label: 'Perfect zone' },
       ],
     },
@@ -444,9 +477,10 @@ export function chartLegend(scope: HTMLElement, drums: readonly Drum[]): HTMLEle
   return toggleLegend(scope, groups, HIDDEN_BY_DEFAULT);
 }
 
-/** Perfect % (left axis) and mean |deviation| (right axis) per session, oldest → newest. */
+/** Share of measures held (left axis) and mean |deviation| (right axis) per session, oldest → newest. */
 export function progressChart(newestFirst: readonly HistoryEntry[]): HTMLElement {
-  const entries = [...newestFirst].reverse();
+  const entries = [...newestFirst].reverse().map(shownEntry);
+  const held = [...newestFirst].reverse().map(heldPct);
   const H = 180;
   const L = 44;
   const R = 52;
@@ -463,7 +497,7 @@ export function progressChart(newestFirst: readonly HistoryEntry[]): HTMLElement
     viewBox: `0 0 ${W} ${H}`,
     class: 'chart progress-chart',
     role: 'img',
-    'aria-label': 'Perfect percentage and mean deviation per session over time',
+    'aria-label': 'Share of measures held and mean deviation per session over time',
   });
   for (let p = 0; p <= 100; p += 25) {
     root.append(
@@ -481,22 +515,27 @@ export function progressChart(newestFirst: readonly HistoryEntry[]): HTMLElement
     }
   });
 
-  const line = (cls: string, y: (e: HistoryEntry) => number, label: (e: HistoryEntry) => string): void => {
-    if (n > 1) root.append(svg('polyline', { class: `line ${cls}`, points: entries.map((e, i) => `${x(i)},${y(e)}`).join(' ') }));
-    entries.forEach((e, i) => {
-      root.append(svg('circle', { class: `point ${cls}`, cx: x(i), cy: y(e), r: n > 60 ? 2 : 3.5 },
-        title(`${new Date(e.date).toLocaleString()} — ${label(e)}`)));
+  /** `y`: null leaves the session out of the line (too old to tell). */
+  const line = (cls: string, y: (e: HistoryEntry, i: number) => number | null, label: (e: HistoryEntry, i: number) => string): void => {
+    const points = entries.flatMap((e, i) => {
+      const cy = y(e, i);
+      return cy === null ? [] : [{ e, i, cy }];
     });
+    if (points.length > 1) root.append(svg('polyline', { class: `line ${cls}`, points: points.map((p) => `${x(p.i)},${p.cy}`).join(' ') }));
+    for (const { e, i, cy } of points) {
+      root.append(svg('circle', { class: `point ${cls}`, cx: x(i), cy, r: n > 60 ? 2 : 3.5 },
+        title(`${new Date(e.date).toLocaleString()} — ${label(e, i)}`)));
+    }
   };
   line('dev', (e) => yDev(e.meanAbsDeviationMs), (e) => `mean |dev| ${e.meanAbsDeviationMs.toFixed(1)} ms`);
-  line('perfect', (e) => yPct(e.percent.perfect), (e) => `${e.percent.perfect.toFixed(1)}% perfect`);
+  line('perfect', (_, i) => (held[i] === null ? null : yPct(held[i])), (_, i) => `held ${Math.round(held[i] ?? 0)}% of measures`);
 
   const wrap = el('div', { class: 'progress' });
   wrap.append(
     toggleLegend(wrap, [
       {
         series: [
-          { key: 'pct', swatch: 'line-perfect', label: 'Perfect % (left)' },
+          { key: 'pct', swatch: 'line-perfect', label: 'Measures held, % (left)' },
           { key: 'dev', swatch: 'line-dev', label: 'Mean |deviation| (right)' },
         ],
       },

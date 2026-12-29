@@ -1,3 +1,4 @@
+import { median } from './analysis';
 import type { HitEvent, SessionConfig } from './engine';
 import { INPUT_KINDS, type InputKind } from './input';
 import { readKey, writeKey } from './storage';
@@ -36,12 +37,6 @@ export const INPUT_KIND_LABEL: Record<InputKind, string> = {
   trigger: 'Trigger box',
 };
 
-export function median(values: readonly number[]): number {
-  if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
 
 export type CalibrationResult =
   /** offsetMs: median deviation, rounded (negative = early). */

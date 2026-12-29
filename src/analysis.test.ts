@@ -5,7 +5,6 @@ import {
   analyzeKitIntensity,
   perMeasureMeans,
   regressionSlope,
-  rollingAverage,
   splitAtDrop,
   type SessionTrace,
   type TraceHit,
@@ -101,12 +100,6 @@ describe('regressionSlope', () => {
 
   it('is 0 when all positions coincide', () => {
     expect(regressionSlope([2, 2, 2], [1, 5, 9])).toBe(0);
-  });
-});
-
-describe('rollingAverage', () => {
-  it('averages a trailing window, using fewer values at the start', () => {
-    expect(rollingAverage([2, 4, 6, 8, 10], 3)).toEqual([2, 3, 4, 6, 8]);
   });
 });
 
@@ -209,6 +202,15 @@ describe('analyzeDrift', () => {
     const a = analyzeDrift(trace([0, 2, -1, 1, -5, -8, -10, -12, -20, -25, -22, -30]));
     expect(a.verdict).toBe('rushing');
     expect(a.slopeMsPerMeasure).toBeLessThan(0);
+  });
+
+  it('calls swinging both ways wandering, whatever the first and last thirds say', () => {
+    const wave = (i: number) => Math.round(35 * Math.sin(i / 8));
+    expect(analyzeDrift(trace(Array.from({ length: 96 }, (_, i) => wave(i)))).verdict).toBe('wandering');
+    // A real slide with small swings on it is still a slide.
+    expect(analyzeDrift(trace(Array.from({ length: 96 }, (_, i) => i + wave(i) / 5))).verdict).toBe('dragging');
+    // Loose single hits aren't waves.
+    expect(analyzeDrift(trace(Array.from({ length: 96 }, (_, i) => (i % 2 ? 25 : -25)))).verdict).toBe('steady');
   });
 
   it('scales the threshold with tolerance', () => {

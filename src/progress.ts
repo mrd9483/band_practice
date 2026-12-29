@@ -1,5 +1,5 @@
 import { DRUMS, type Drum } from './analysis';
-import type { HistoryEntry } from './history';
+import { entryHold, shownEntry, type HistoryEntry } from './history';
 
 /**
  * Sessions shorter than this, or stopped early, don't count toward bests or the tempo
@@ -42,7 +42,8 @@ export interface GroupBests {
   bpm: number;
   /** Counted sessions (completed, at least MIN_NOTES_FOR_BESTS notes). */
   sessions: number;
-  perfectPct: Best;
+  /** Most measures held in a row; null when no counted session could tell. */
+  longestHold: Best | null;
   /** Lowest mean |deviation|. */
   meanDeviationMs: Best;
   /** Highest evenness per drum; a drum is absent when no counted session scored it. */
@@ -63,7 +64,9 @@ export function personalBests(entries: readonly HistoryEntry[]): GroupBests[] {
   const byGroup = new Map<string, GroupBests>();
   const higher = (a: number, b: number): boolean => a > b;
   const lower = (a: number, b: number): boolean => a < b;
-  for (const e of entries.filter(counts)) {
+  for (const entry of entries.filter(counts)) {
+    const e = shownEntry(entry);
+    const hold = entryHold(entry);
     const key = groupKey(e);
     const g = byGroup.get(key);
     byGroup.set(key, {
@@ -71,7 +74,7 @@ export function personalBests(entries: readonly HistoryEntry[]): GroupBests[] {
       pattern: e.pattern,
       bpm: e.bpm,
       sessions: (g?.sessions ?? 0) + 1,
-      perfectPct: pick(g?.perfectPct ?? null, e.percent.perfect, e.date, higher),
+      longestHold: hold ? pick(g?.longestHold ?? null, hold.longest, e.date, higher) : (g?.longestHold ?? null),
       meanDeviationMs: pick(g?.meanDeviationMs ?? null, e.meanAbsDeviationMs, e.date, lower),
       evenness: Object.fromEntries(
         DRUMS.flatMap((drum) => {
@@ -89,7 +92,7 @@ export function personalBests(entries: readonly HistoryEntry[]): GroupBests[] {
 
 export interface LadderAttempt {
   bpm: number;
-  perfectPct: number;
+  heldPct: number;
   date: string;
 }
 
@@ -97,28 +100,37 @@ export interface LadderRow {
   pattern: string;
   /** Counted sessions of this pattern at any tempo. */
   sessions: number;
-  /** Fastest tempo with at least the threshold perfect; null if never reached. */
+  /** Fastest tempo with at least the threshold of its measures held; null if never reached. */
   highest: LadderAttempt | null;
   /** Best attempt faster than `highest` (or at any tempo when it is null): the next rung. */
   next: LadderAttempt | null;
 }
 
-/** Highest tempo per pattern played with at least `thresholdPct` perfect, and the closest attempt above it. */
+/** Share of its measures held, in %; null when the session is too old to tell. */
+export function heldPct(entry: HistoryEntry): number | null {
+  const hold = entryHold(entry);
+  return hold && hold.total > 0 ? (hold.held / hold.total) * 100 : null;
+}
+
+/** Highest tempo per pattern played with at least `thresholdPct` of its measures held, and the closest attempt above it. */
 export function tempoLadder(entries: readonly HistoryEntry[], thresholdPct: number): LadderRow[] {
-  const byPattern = new Map<string, HistoryEntry[]>();
-  for (const e of entries.filter(counts)) byPattern.set(e.pattern, [...(byPattern.get(e.pattern) ?? []), e]);
-  const attempt = (e: HistoryEntry): LadderAttempt => ({ bpm: e.bpm, perfectPct: e.percent.perfect, date: e.date });
+  const byPattern = new Map<string, LadderAttempt[]>();
+  for (const e of entries.filter(counts)) {
+    const held = heldPct(e);
+    if (held === null) continue;
+    byPattern.set(e.pattern, [...(byPattern.get(e.pattern) ?? []), { bpm: e.bpm, heldPct: held, date: e.date }]);
+  }
   const rows = [...byPattern].map(([pattern, sessions]): LadderRow => {
     // Fastest qualifying tempo; within it, the earliest session (when the rung was reached).
     const qualifying = sessions
-      .filter((e) => e.percent.perfect >= thresholdPct)
+      .filter((e) => e.heldPct >= thresholdPct)
       .sort((a, b) => b.bpm - a.bpm || a.date.localeCompare(b.date));
-    const highest = qualifying[0] ? attempt(qualifying[0]) : null;
-    // Closest miss above it: best perfect %, then the higher tempo.
+    const highest = qualifying[0] ?? null;
+    // Closest miss above it: most held, then the higher tempo.
     const above = sessions
       .filter((e) => highest === null || e.bpm > highest.bpm)
-      .sort((a, b) => b.percent.perfect - a.percent.perfect || b.bpm - a.bpm);
-    return { pattern, sessions: sessions.length, highest, next: above[0] ? attempt(above[0]) : null };
+      .sort((a, b) => b.heldPct - a.heldPct || b.bpm - a.bpm);
+    return { pattern, sessions: sessions.length, highest, next: above[0] ?? null };
   });
   return rows.sort((a, b) => (b.highest?.bpm ?? 0) - (a.highest?.bpm ?? 0) || a.pattern.localeCompare(b.pattern));
 }

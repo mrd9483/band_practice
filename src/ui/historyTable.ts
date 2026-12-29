@@ -1,6 +1,6 @@
 import { subdivisionLabel } from '../config';
 import type { AppliedOffset } from '../calibration';
-import { entryOffset, type HistoryEntry } from '../history';
+import { entryHold, entryOffset, shownEntry, type HistoryEntry } from '../history';
 import { formatAppliedOffset, formatPercent } from '../format';
 import { progressChart } from './chart';
 import { evennessCell, patternCell, type Names } from './progressViews';
@@ -101,12 +101,12 @@ export function renderHistory(
       'BPM',
       'Pattern',
       'Length',
-      'Perfect',
+      'Held',
+      'Longest run',
       'Too fast',
       'Too slow',
       'Missed',
       'Extra',
-      'Mean |dev|',
       'Evenness',
       'Offset',
     ].map((h) => el('th', DETAIL_COLUMNS.has(h) ? { class: 'detail' } : {}, h)),
@@ -117,6 +117,8 @@ export function renderHistory(
   const { bar, boxes } = selection(entries, selected, onDelete);
   entries.forEach((e, i) => {
     const sub = subdivisionLabel(e.subdivision);
+    const shown = shownEntry(e);
+    const hold = entryHold(e);
     const when = dateFormat.format(new Date(e.date));
     const remove = el('button', { type: 'button', class: 'icon-button', title: 'Delete session', 'aria-label': `Delete session from ${when}` });
     remove.innerHTML = TRASH_ICON;
@@ -147,13 +149,13 @@ export function renderHistory(
         e.lengthLabel ?? (e.lengthMeasures === undefined ? '—' : `${e.lengthMeasures} measures`),
         e.dropMeasure === undefined ? '' : ' · drop-out',
       ),
-      el('td', { class: 'num perfect', 'data-label': 'Perfect' }, formatPercent(e.percent.perfect)),
-      el('td', { class: 'num early detail' }, formatPercent(e.percent.early)),
-      el('td', { class: 'num late detail' }, formatPercent(e.percent.late)),
+      el('td', { class: 'num perfect', 'data-label': 'Held', title: 'Measures held, of those played' }, hold ? `${hold.held} / ${hold.total}` : '—'),
+      el('td', { class: 'num', 'data-label': 'Longest run', title: 'Most measures held in a row' }, hold ? String(hold.longest) : '—'),
+      el('td', { class: 'num early detail' }, formatPercent(shown.percent.early)),
+      el('td', { class: 'num late detail' }, formatPercent(shown.percent.late)),
       el('td', { class: 'num missed detail' }, formatPercent(e.percent.missed)),
-      el('td', { class: 'num detail' }, String(e.extra)),
-      el('td', { class: 'num', 'data-label': 'Mean |dev|' }, `${e.meanAbsDeviationMs.toFixed(1)} ms`),
-      evennessCell(e.evenness ?? {}),
+      el('td', { class: 'num detail' }, String(shown.extra)),
+      evennessCell(shown.evenness ?? {}),
       offsetCell(offsets[i], offsets[i + 1] ?? null),
       el('td', { class: 'actions' }, remove),
     );

@@ -61,7 +61,7 @@ export function renderBests(rows: readonly GroupBests[], names: Names, onSelect:
       patternCell(r.pattern, names.get(r.pattern)),
       el('td', { class: 'num', 'data-label': 'BPM' }, String(r.bpm)),
       el('td', { class: 'num', 'data-label': 'Sessions' }, String(r.sessions)),
-      bestCell('Best perfect', r.perfectPct, formatPercent),
+      bestCell('Longest hold', r.longestHold, (n) => `${n} measure${n === 1 ? '' : 's'}`),
       bestCell('Lowest mean |dev|', r.meanDeviationMs, (v) => `${v.toFixed(1)} ms`),
       evennessCell(r.evenness),
     );
@@ -77,12 +77,12 @@ export function renderBests(rows: readonly GroupBests[], names: Names, onSelect:
   const head = el(
     'tr',
     {},
-    ...['Pattern', 'BPM', 'Sessions', 'Best perfect', 'Lowest mean |dev|', 'Best evenness'].map((h) => el('th', {}, h)),
+    ...['Pattern', 'BPM', 'Sessions', 'Longest hold', 'Lowest mean |dev|', 'Best evenness'].map((h) => el('th', {}, h)),
   );
   return el('div', { class: 'table-wrap' }, el('table', { class: 'bests' }, el('thead', {}, head), body));
 }
 
-const attemptText = (a: LadderAttempt): string => `${a.bpm} BPM · ${formatPercent(a.perfectPct)}`;
+const attemptText = (a: LadderAttempt): string => `${a.bpm} BPM · ${Math.round(a.heldPct)}% held`;
 
 /** Fastest tempo per pattern at or above the threshold, and the closest attempt above it. */
 export function renderLadder(rows: readonly LadderRow[], names: Names, thresholdPct: number): HTMLElement {
@@ -95,8 +95,8 @@ export function renderLadder(rows: readonly LadderRow[], names: Names, threshold
         {},
         patternCell(r.pattern, names.get(r.pattern)),
         r.highest
-          ? el('td', { class: 'num ladder-top', 'data-label': `Fastest at ≥ ${thresholdPct}%` }, `${r.highest.bpm} BPM`, el('span', { class: 'when' }, when(r.highest.date)))
-          : el('td', { class: 'num', 'data-label': `Fastest at ≥ ${thresholdPct}%` }, `not yet ${thresholdPct}%`),
+          ? el('td', { class: 'num ladder-top', 'data-label': `Fastest with ≥ ${thresholdPct}% held` }, `${r.highest.bpm} BPM`, el('span', { class: 'when' }, when(r.highest.date)))
+          : el('td', { class: 'num', 'data-label': `Fastest with ≥ ${thresholdPct}% held` }, `not yet ${thresholdPct}%`),
         r.next
           ? el('td', { class: 'num', 'data-label': 'Best faster' }, attemptText(r.next), el('span', { class: 'when' }, when(r.next.date)))
           : el('td', { class: 'num', 'data-label': 'Best faster' }, '—'),
@@ -107,7 +107,7 @@ export function renderLadder(rows: readonly LadderRow[], names: Names, threshold
   const head = el(
     'tr',
     {},
-    ...['Pattern', `Fastest at ≥ ${thresholdPct}% perfect`, 'Best attempt faster', 'Sessions'].map((h) => el('th', {}, h)),
+    ...['Pattern', `Fastest with ≥ ${thresholdPct}% held`, 'Best attempt faster', 'Sessions'].map((h) => el('th', {}, h)),
   );
   return el('div', { class: 'table-wrap' }, el('table', { class: 'ladder' }, el('thead', {}, head), body));
 }

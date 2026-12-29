@@ -1,4 +1,4 @@
-import { median } from '../calibration';
+import { median } from '../analysis';
 import { LEVEL_MS } from './protocol';
 
 const BUCKET_LEVELS = 1000 / LEVEL_MS;
